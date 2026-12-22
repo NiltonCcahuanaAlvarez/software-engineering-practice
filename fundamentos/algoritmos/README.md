@@ -42,7 +42,7 @@ con apoyo de IA.
 
 ## Comparación de tiempos
 
-Todos los algoritmos ordenan la misma lista, con tamaños de 10 a 2000 elementos.
+Insertion, selection, merge y quicksort (tres partes) ordenan la misma lista, con tamaños de 10 a 2000 elementos.
 
 ![Comparación de tiempos](comparacion.png)
 
