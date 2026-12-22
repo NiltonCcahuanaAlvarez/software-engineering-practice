@@ -3,8 +3,7 @@
 Implementación de algoritmos de ordenamiento, búsqueda y recursión, con una
 comparación de sus tiempos de ejecución.
 
-Esta práctica forma parte de mi formación autodidacta mediante cursos. Programé los ejercicios a mano y después corregí errores y documenté el código
-con apoyo de IA.
+Esta práctica forma parte de mi formación autodidacta mediante cursos. Programé los ejercicios a mano y usé IA como apoyo en la revisión y la documentación.
 
 ## Ordenamiento
 
