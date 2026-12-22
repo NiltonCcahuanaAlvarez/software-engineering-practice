@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Exclusiones de SpotBugs (etapa 24). El gate es `./mvnw -B compile spotbugs:check` con umbral Medium y esfuerzo Max: cualquier
+  hallazgo NUEVO de prioridad Media o Alta rompe el build. Esta es la línea base: 55 hallazgos medidos el 2026-11-09, todos
+  revisados a mano. Cada exclusión lleva su motivo; una excepción sin motivo no se acepta en la revisión. Un falso positivo
+  nuevo se resuelve AQUÍ (con motivo y alcance mínimo: clase y método), nunca en el YAML del workflow.
+-->
+<FindBugsFilter>
+
+  <!-- EI_EXPOSE_REP / EI_EXPOSE_REP2 (43 hallazgos): «guarda una referencia a un objeto mutable». En infraestructura y aplicación son
+       los colaboradores inyectados por constructor (puertos, JdbcTemplate, MeterRegistry, EntityManager): la arquitectura hexagonal
+       es exactamente eso, y una copia defensiva de un servicio no tiene sentido. NO se excluye el dominio: allí los datos son
+       registros inmutables y la regla sigue activa. -->
+  <Match>
+    <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2"/>
+    <Or>
+      <Package name="~com\.example\.reservations\.infrastructure(\..*)?"/>
+      <Package name="~com\.example\.reservations\.application(\..*)?"/>
+    </Or>
+  </Match>
+
+  <!-- EI_EXPOSE_REP en el DOMINIO (2): Reserva.pasajeros() e Itinerario.segmentos() devuelven una lista, pero el constructor compacto
+       de cada registro la reemplaza por una copia inmutable (List.copyOf(...).stream()....toList()), algo que SpotBugs no puede
+       deducir. Alcance mínimo: clase y método exactos; cualquier otro registro del dominio sigue sujeto a la regla. -->
+  <Match>
+    <Bug pattern="EI_EXPOSE_REP"/>
+    <Or>
+      <And><Class name="com.example.reservations.domain.model.Reserva"/><Method name="pasajeros"/></And>
+      <And><Class name="com.example.reservations.domain.model.Itinerario"/><Method name="segmentos"/></And>
+    </Or>
+  </Match>
+
+  <!-- CT_CONSTRUCTOR_THROW (2): ProductionSecurityGuard lanza A PROPÓSITO desde el constructor para impedir el arranque con una
+       configuración insegura; ReservationExceptionHandler puede lanzar al resolver el registro. El ataque de finalizador que
+       avisa la regla no aplica a un bean singleton de Spring que nadie puede construir ni heredar. -->
+  <Match>
+    <Bug pattern="CT_CONSTRUCTOR_THROW"/>
+    <Or>
+      <Class name="com.example.reservations.infrastructure.security.ProductionSecurityGuard"/>
+      <Class name="com.example.reservations.infrastructure.adapter.in.rest.ReservationExceptionHandler"/>
+    </Or>
+  </Match>
+
+  <!-- DE_MIGHT_IGNORE (2, prioridad ALTA): `catch (Exception ignored)` al llamar a connection.abort() dentro de close(). Se cierra
+       una conexión que ya falló; no hay nada que hacer con la excepción y registrarla duplicaría el aviso del fallo original. -->
+  <Match>
+    <Bug pattern="DE_MIGHT_IGNORE"/>
+    <Or>
+      <Class name="com.example.reservations.infrastructure.adapter.in.messaging.RabbitNotificationConsumer"/>
+      <Class name="com.example.reservations.infrastructure.adapter.out.messaging.RabbitEventPublisher"/>
+    </Or>
+    <Method name="close"/>
+  </Match>
+
+  <!-- DMI_RANDOM_USED_ONLY_ONCE (1, prioridad ALTA): `new SecureRandom().nextBytes(...)` para generar la clave efímera. SecureRandom
+       es la clase correcta; la regla piensa en java.util.Random. -->
+  <Match>
+    <Bug pattern="DMI_RANDOM_USED_ONLY_ONCE"/>
+    <Class name="com.example.reservations.infrastructure.security.ActorRefs"/>
+    <Method name="ephemeral"/>
+  </Match>
+
+  <!-- NP_NULL_ON_SOME_PATH_FROM_RETURN_VALUE (5): JdbcTemplate.queryForObject puede devolver null en general, pero aquí son
+       `count(*)`, `coalesce(...)` y una fila que se acaba de insertar con ON CONFLICT DO NOTHING en la misma transacción: nunca es null. -->
+  <Match>
+    <Bug pattern="NP_NULL_ON_SOME_PATH_FROM_RETURN_VALUE"/>
+    <Or>
+      <Class name="com.example.reservations.infrastructure.adapter.out.persistence.MessagingMetrics"/>
+      <Class name="com.example.reservations.infrastructure.adapter.out.persistence.JdbcNotificationInbox"/>
+    </Or>
+  </Match>
+
+  <!-- JLM_JSR166_UTILCONCURRENT_MONITORENTER (2): CachingAirportCatalog hace `synchronized (generation)` sobre un AtomicLong para que
+       «comprobar la generación y escribir en la caché» sea atómico frente a invalidate(). Funciona, pero sincronizar sobre un objeto
+       de java.util.concurrent es un olor. DEUDA CONOCIDA: cambiarlo a un candado propio toca la lógica de invalidación y exige su
+       propia prueba de concurrencia; no se hace dentro de la etapa del pipeline. -->
+  <Match>
+    <Bug pattern="JLM_JSR166_UTILCONCURRENT_MONITORENTER"/>
+    <Class name="com.example.reservations.infrastructure.adapter.out.airport.CachingAirportCatalog"/>
+  </Match>
+
+</FindBugsFilter>

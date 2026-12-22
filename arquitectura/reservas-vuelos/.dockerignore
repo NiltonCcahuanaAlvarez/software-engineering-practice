@@ -1,0 +1,91 @@
+# .dockerignore (etapas 22 y 23). Todo lo que no está aquí entra al contexto de build; el Dockerfile después sólo COPIA lo que
+# necesita. Cada exclusión lleva su motivo: PESO (el contexto tarda en subir y el caché de capas se invalida por cambios
+# irrelevantes) o SEGURIDAD (algo que no debe poder terminar en una capa de la imagen).
+#
+# REGLA DE ORO (hallazgo H1 de docs/23): un patrón SIN prefijo `**/` sólo vale en la raíz del contexto. `*.pem` no excluye
+# `src/main/resources/x.pem`. Con `**/` vale en cualquier profundidad (y también en la raíz). Todo patrón de secretos lleva
+# `**/`; ArchitectureTest-style: DockerignoreTest lo comprueba y el comando de docs/23 §2 (H1) lo prueba con señuelos.
+
+# ── SEGURIDAD: credenciales y material criptográfico (en cualquier profundidad) ─────────────────────────────────────
+# .env real de cada desarrollador (contraseñas locales). Sólo se versiona .env.example, que no lleva secretos.
+**/.env
+**/.env.*
+!**/.env.example
+# Almacenes de claves, certificados y claves privadas (TLS_KEYSTORE del perfil prod se monta en el despliegue, jamás se hornea).
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/*.truststore
+**/*.pem
+**/*.key
+**/*.crt
+**/*.cer
+**/*.der
+**/*.gpg
+**/id_rsa*
+**/id_dsa*
+**/id_ecdsa*
+**/id_ed25519*
+# Credenciales con nombre típico de proveedores y herramientas
+**/credentials*.json
+**/service-account*.json
+**/*.secret
+**/secrets/
+**/.aws/
+**/.ssh/
+**/.docker/
+**/.npmrc
+**/.netrc
+
+# ── SEGURIDAD + PESO: logs y datos locales ──────────────────────────────────────────────────────────────────────────
+# Los logs de desarrollo pueden traer identificadores de reserva y son ruido para la imagen.
+**/logs/
+**/*.log
+# Volcados de memoria o de base de datos (pueden contener datos de pasajeros)
+**/*.hprof
+**/*.dump
+
+# ── PESO: salidas de compilación y caches locales ───────────────────────────────────────────────────────────────────
+# La imagen compila dentro de su propia etapa: un target/ local (≈140 MB) sólo contaminaría el caché y arriesgaría
+# empaquetar un jar viejo.
+**/target/
+# Caché y descargas de las etapas anteriores del proyecto (≈260 MB: Maven, repositorio local, datos de pruebas).
+.tools/
+# Repositorio Maven local si alguien lo coloca dentro del proyecto
+**/.m2/
+
+# ── PESO: control de versiones, IDE y SO ────────────────────────────────────────────────────────────────────────────
+**/.git/
+.gitignore
+.gitattributes
+**/.idea/
+**/*.iml
+**/.vscode/
+**/.classpath
+**/.project
+**/.settings/
+**/.DS_Store
+**/Thumbs.db
+
+# ── PESO + ESTABILIDAD DEL CACHÉ: lo que no forma parte del artefacto ───────────────────────────────────────────────
+# Tests: la imagen no los ejecuta (-Dmaven.test.skip). Excluirlos evita que editar un test invalide la capa del código.
+src/test/
+# Documentación: ≈1 MB y cambia en cada etapa. EXCEPCIÓN: el pom copia docs/api/openapi.yaml al classpath
+# (/contracts/openapi.yaml), así que ese único archivo debe entrar.
+docs/*
+!docs/api/
+docs/api/*
+!docs/api/openapi.yaml
+# Operación local (Prometheus, Grafana, Alloy), scripts de desarrollo, README y los propios archivos de contenedor
+ops/
+scripts/
+.github/
+README.md
+compose.yaml
+compose.*.yaml
+Dockerfile
+.dockerignore
+.trivyignore
+osv-scanner.toml
+config/

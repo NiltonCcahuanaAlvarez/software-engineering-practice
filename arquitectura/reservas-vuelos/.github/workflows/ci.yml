@@ -1,0 +1,485 @@
+# ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+# CI de flight-reservations (etapa 24, docs/24-pipeline-ci.md): probar, medir calidad, revisar dependencias y publicar la imagen.
+# NO despliega: termina en el artefacto publicado. Dónde y cómo se ejecuta esa imagen es otro ciclo de vida y otros permisos.
+#
+# Qué corre dónde (y por qué):
+#   push a una rama de trabajo  → `unit`: sólo los unitarios (≈2 min). Retroalimentación rápida en cada empujón.
+#   pull request hacia main     → `test` (unitarios + integración + gate de cobertura), `static-analysis`, `dependencies` y
+#                                 `image-build` (construye la imagen SIN publicarla, para que un Dockerfile roto no llegue a main).
+#   push a main o a un tag vX.Y.Z → lo mismo + `publish` (la imagen a GHCR) + `sonar` (informe).
+#   Un PR y un push a la MISMA rama NO prueban el mismo commit: el push prueba la punta de la rama; el PR prueba la FUSIÓN
+#   refs/pull/N/merge (la rama ya combinada con main). Lo que se mergea es lo segundo, por eso la prueba completa vive en el PR.
+#
+# Reglas que este archivo se impone:
+#   · Los tests corren ANTES de construir la imagen y su fallo frena todo lo que sigue (`needs`); no hay continue-on-error.
+#   · Ningún gate de pull request usa un secreto (un fork no los recibe). Los gates son: tests + cobertura (pom.xml),
+#     SpotBugs (pom.xml + config/), vulnerabilidades (scripts/ci + osv-scanner.toml). Sonar necesita secreto: es informe, y corre sólo en main.
+#   · Los umbrales, exclusiones y excepciones viven en archivos del repositorio, no aquí. Cada gate tiene su comando local (docs/24 §9).
+#   · Las acciones de terceros van fijadas por SHA de commit (el comentario dice la versión). Dependabot propone los cambios.
+#   · Permisos mínimos POR TRABAJO. El único con `packages: write` es `publish`, que sólo existe en push a main/tags.
+# ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*.*.*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Ningún permiso por omisión: cada trabajo declara los suyos.
+permissions: {}
+
+# Un empujón nuevo cancela la corrida vieja de la misma rama o PR (ahorra minutos). En main y en los tags NADA se cancela, y para eso
+# no basta `cancel-in-progress: false` (docs/25 H2): GitHub conserva UNA sola corrida pendiente por grupo y una pendiente más nueva cancela
+# a la anterior, así que con grupo compartido un commit de main podía quedarse sin corrida ni imagen `sha-<commit>`. Por eso en main cada
+# commit tiene su PROPIO grupo (su SHA): ninguna corrida compite con otra. En ramas y PR el grupo es la rama o el PR.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  JAVA_VERSION: "21"
+  MAVEN_ARGS: "-B -ntp"          # Maven 3.9 lee MAVEN_ARGS: modo batch y sin barras de progreso de descarga
+  # Los pisos de tests (mínimo de ejecutados, máximo de omitidos) NO están aquí: viven en config/test-floors.properties, que lee el mismo
+  # script (scripts/ci/test-summary.py) en el CI y en local (docs/25 H12).
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  # Nivel rápido: push a una rama de trabajo. No corre en main, tags ni PR (allí corre el nivel completo).
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  unit:
+    name: Unitarios (rama de trabajo)
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: JDK 21
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - name: Caché del repositorio Maven (una POR TRABAJO)
+        # Clave por trabajo (github.job): cada trabajo tiene una huella distinta (dependencies ≈132 MiB, static-analysis ≈178 MiB,
+        # test más: surefire, failsafe, proveedores...). Con una clave compartida GUARDABA el primero en terminar y el resto
+        # restauraba una caché incompleta y volvía a descargar lo que faltaba en cada corrida (docs/25 H7). restore-keys parte de la
+        # caché anterior del mismo trabajo cuando cambia un pom.xml. Ruta distinta de ~/.m2/wrapper: no se desalojan.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ github.job }}-
+      - name: Caché del Maven del wrapper
+        # Ruta DISTINTA de la anterior (~/.m2/wrapper vs ~/.m2/repository): no se desalojan. La clave cambia sólo si cambia la versión de Maven.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      - name: Unitarios y arquitectura (ArchitectureTest va aquí)
+        run: |
+          set -o pipefail    # sin esto, `tee` taparía el código de salida de Maven
+          ./mvnw test 2>&1 | tee "$RUNNER_TEMP/maven.log"
+      - name: Resumen de tests
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: python3 scripts/ci/test-summary.py --levels unit --log "$RUNNER_TEMP/maven.log"
+
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  # Nivel completo: PR hacia main, push a main y tags. Unitarios + integración con Testcontainers + gate de cobertura.
+  # Un solo trabajo para que JaCoCo acumule unitarios e integración en el MISMO target/jacoco.exec (cobertura combinada).
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  test:
+    name: Unitarios + integración + cobertura
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04            # trae Docker: los *IT levantan PostgreSQL, Redis y RabbitMQ reales con Testcontainers
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: JDK 21
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - name: Caché del repositorio Maven (una POR TRABAJO)
+        # Clave por trabajo (github.job): cada trabajo tiene una huella distinta (dependencies ≈132 MiB, static-analysis ≈178 MiB,
+        # test más: surefire, failsafe, proveedores...). Con una clave compartida GUARDABA el primero en terminar y el resto
+        # restauraba una caché incompleta y volvía a descargar lo que faltaba en cada corrida (docs/25 H7). restore-keys parte de la
+        # caché anterior del mismo trabajo cuando cambia un pom.xml. Ruta distinta de ~/.m2/wrapper: no se desalojan.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ github.job }}-
+      - name: Caché del Maven del wrapper
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      - name: Precarga de las imágenes de los tests de integración
+        # En paralelo: bajarlas una a una dentro de Testcontainers cuesta más. Son las que usan los *IT (ver docs/24 §0).
+        run: |
+          docker pull postgres:18-alpine &
+          docker pull redis:7.4-alpine &
+          docker pull rabbitmq:4.2-management &
+          docker pull prom/prometheus:v3.0.1 &
+          wait
+      - name: Unitarios + integración + gate de cobertura
+        # Mismo comando que en local (docs/24 §9). El gate de cobertura (umbral en pom.xml, perfil integration) se evalúa en `verify`.
+        # NoSecretsInTestOutputListener, ArchitectureTest y la comparación del contrato OpenAPI corren dentro de esta suite.
+        run: |
+          set -o pipefail    # sin esto, `tee` taparía el código de salida de Maven
+          ./mvnw -Pintegration verify 2>&1 | tee "$RUNNER_TEMP/maven.log"
+      - name: Resumen de tests (invariantes y causas de un build rojo, con su motivo)
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: python3 scripts/ci/test-summary.py --log "$RUNNER_TEMP/maven.log"
+      - name: Diferencia del contrato OpenAPI
+        # Si el IT que compara el documento generado con docs/api/openapi.yaml falló, mostrar QUÉ cambió sin abrir el log.
+        if: failure()
+        run: |
+          if [ -f target/generated-openapi.yaml ]; then
+            {
+              echo "### Contrato OpenAPI: docs/api/openapi.yaml frente al generado por el código"
+              echo '```diff'
+              diff -u docs/api/openapi.yaml target/generated-openapi.yaml | head -150 || true
+              echo '```'
+              echo "Si el cambio de API es intencional: copiar el artefacto **generated-openapi.yaml** sobre docs/api/openapi.yaml y subir la versión del contrato."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Cobertura (informe HTML, CSV y XML)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cobertura-jacoco
+          path: target/site/jacoco
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: Informes de tests y contrato generado (sólo si falló)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostico-tests
+          path: |
+            target/surefire-reports
+            target/failsafe-reports
+            target/generated-openapi.yaml
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  # Análisis estático (gate): SpotBugs con umbral y exclusiones en el repositorio. Paralelo a `test`.
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  static-analysis:
+    name: Análisis estático (SpotBugs)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: JDK 21
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - name: Caché del repositorio Maven (una POR TRABAJO)
+        # Clave por trabajo (github.job): cada trabajo tiene una huella distinta (dependencies ≈132 MiB, static-analysis ≈178 MiB,
+        # test más: surefire, failsafe, proveedores...). Con una clave compartida GUARDABA el primero en terminar y el resto
+        # restauraba una caché incompleta y volvía a descargar lo que faltaba en cada corrida (docs/25 H7). restore-keys parte de la
+        # caché anterior del mismo trabajo cuando cambia un pom.xml. Ruta distinta de ~/.m2/wrapper: no se desalojan.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ github.job }}-
+      - name: Caché del Maven del wrapper
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      - name: SpotBugs (umbral Medium, esfuerzo Max; exclusiones en config/spotbugs-exclude.xml)
+        run: ./mvnw -Djacoco.skip=true compile spotbugs:check
+      - name: Resumen de SpotBugs (cada hallazgo con archivo y línea, sin abrir el log)
+        if: failure()
+        run: python3 scripts/ci/spotbugs-summary.py
+      - name: Informe de SpotBugs (sólo si falló)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spotbugs
+          path: target/spotbugsXml.xml
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  # Vulnerabilidades en dependencias (gate): OSV-Scanner sobre el SBOM de las dependencias RESUELTAS. Paralelo a `test`.
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  dependencies:
+    name: Vulnerabilidades en dependencias (OSV)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: JDK 21
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - name: Caché del repositorio Maven (una POR TRABAJO)
+        # Clave por trabajo (github.job): cada trabajo tiene una huella distinta (dependencies ≈132 MiB, static-analysis ≈178 MiB,
+        # test más: surefire, failsafe, proveedores...). Con una clave compartida GUARDABA el primero en terminar y el resto
+        # restauraba una caché incompleta y volvía a descargar lo que faltaba en cada corrida (docs/25 H7). restore-keys parte de la
+        # caché anterior del mismo trabajo cuando cambia un pom.xml. Ruta distinta de ~/.m2/wrapper: no se desalojan.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ github.job }}-
+      - name: Caché del Maven del wrapper
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      - name: SBOM + OSV-Scanner + umbral (CVSS >= 7.0 rompe; excepciones en osv-scanner.toml)
+        # `bash` explícito: un archivo nuevo subido desde Windows puede quedar sin bit de ejecución
+        run: bash scripts/ci/dependency-scan.sh
+      - name: Informe de vulnerabilidades
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vulnerabilidades-osv
+          path: |
+            target/bom.json
+            target/osv.json
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  # Pull request: construir la imagen del Dockerfile SIN publicarla. Sin permiso de escritura en paquetes y sin secretos
+  # (un fork tampoco los tendría). Sólo corre si los tres gates anteriores pasaron.
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  image-build:
+    name: Imagen (construir sin publicar)
+    if: github.event_name == 'pull_request'
+    needs: [test, static-analysis, dependencies]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Construir (no se publica)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: false
+          # VERSION y REVISION son obligatorios en el Dockerfile (docs/23 H5): el build falla sin ellos.
+          build-args: |
+            VERSION=pr-${{ github.event.pull_request.number }}
+            REVISION=${{ github.event.pull_request.head.sha }}
+          # Capas en el caché de GitHub Actions: la capa de dependencias de Maven (la más lenta) sólo se rehace si cambia el pom.xml.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max,ignore-error=true
+          provenance: false
+
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  # Publicación: SÓLO push a main o a un tag vX.Y.Z, y SÓLO si pasaron los tests, el análisis estático y las dependencias DEL MISMO
+  # COMMIT (`needs` dentro de la misma corrida). Nunca desde una rama de trabajo ni desde un PR (un fork no llega a esta credencial).
+  # La credencial es el GITHUB_TOKEN efímero de la corrida: no hay ningún secreto de larga duración.
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  publish:
+    name: Publicar imagen (GHCR)
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [test, static-analysis, dependencies]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Código (el mismo commit que probaron los trabajos anteriores)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0              # historial completo: hace falta para saber si el commit está en main (H1, H9)
+          persist-credentials: false
+      - name: Posición del commit respecto de main
+        id: position
+        # is_ancestor: el commit ya está en main. is_tip: es la punta actual de main. Falla si no encuentra origin/main (nunca supone «sí»).
+        run: bash scripts/ci/main-position.sh "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Un tag sólo publica commits que ya están en main
+        # H1: sin esto, un tag vX.Y.Z puesto sobre una rama de trabajo publicaba `X.Y.Z` con código que nunca se integró ni se revisó.
+        if: startsWith(github.ref, 'refs/tags/') && steps.position.outputs.is_ancestor != 'true'
+        run: |
+          echo "::error title=Tag fuera de main::el commit ${GITHUB_SHA} no está en main: un tag de versión sólo se publica sobre código integrado. Integrar primero y volver a etiquetar."
+          exit 1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Iniciar sesión en GHCR (con el token efímero de la corrida)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Etiquetas y metadatos
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
+          # H9: la etiqueta móvil `main` sólo se mueve si el commit es la PUNTA de main. Con `type=ref,event=branch` re-ejecutar una corrida
+          # vieja la hacía apuntar hacia atrás. Para consumir la imagen de forma inequívoca: `sha-<commit>` o el digest. (Los comentarios van
+          # fuera del valor multilínea: dentro, algunas acciones los tomarían por etiquetas.)
+          tags: |
+            type=sha,format=long,prefix=sha-
+            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' && steps.position.outputs.is_tip == 'true' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - name: Versión que lleva la imagen
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          # Tag vX.Y.Z → X.Y.Z. Rama main → main-<12 primeros del commit>. Es el SERVICE_VERSION de los logs y la etiqueta OCI de versión.
+          if [ "$REF_TYPE" = "tag" ]; then echo "value=${REF_NAME#v}" >> "$GITHUB_OUTPUT"; else echo "value=main-${SHA:0:12}" >> "$GITHUB_OUTPUT"; fi
+      - name: Construir y publicar
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          # H5: las etiquetas OCI salen de LOS MISMOS valores que SERVICE_VERSION (build-args). Antes, `steps.meta.outputs.labels`
+          # pisaba el LABEL del Dockerfile y la etiqueta `version` de las imágenes de main decía «main» mientras los logs decían otra cosa.
+          labels: |
+            org.opencontainers.image.version=${{ steps.version.outputs.value }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.value }}
+            REVISION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max,ignore-error=true
+          provenance: false
+      - name: Comprobar que la imagen publicada es de ESTE commit y de ESTA versión
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SHA: ${{ github.sha }}
+          VERSION: ${{ steps.version.outputs.value }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          ref="${IMAGE,,}@${DIGEST}"
+          docker pull "$ref" >/dev/null
+          revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$ref")
+          if [ "$revision" != "$SHA" ]; then
+            echo "::error title=Imagen de otro commit::la etiqueta revision es '$revision' y el commit es '$SHA'"; exit 1
+          fi
+          label_version=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$ref")
+          env_version=$(docker image inspect --format '{{ range .Config.Env }}{{ println . }}{{ end }}' "$ref" | sed -n 's/^SERVICE_VERSION=//p')
+          if [ "$label_version" != "$VERSION" ] || [ "$env_version" != "$VERSION" ]; then
+            echo "::error title=Versión incoherente::etiqueta version='$label_version', SERVICE_VERSION='$env_version', esperada='$VERSION'"; exit 1
+          fi
+          {
+            echo "### Imagen publicada"
+            echo
+            echo "- Referencia inequívoca (por digest): \`${ref}\`"
+            echo "- Commit: \`${SHA}\` (etiqueta \`org.opencontainers.image.revision\`)"
+            echo "- Etiquetas publicadas:"
+            while read -r tag; do echo "  - \`${tag}\`"; done <<< "$TAGS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  # SonarCloud: INFORME, no gate. Necesita SONAR_TOKEN (un fork no lo recibe, así que no puede vivir en el PR) y su Quality Gate se
+  # configura en el servidor, no en el repositorio: no se puede reproducir con un comando local. Corre sólo en main, después de
+  # `test`, y NO está en el `needs` de `publish`: no frena la imagen. Con `sonar.qualitygate.wait=true` deja la corrida de main en
+  # rojo si el Quality Gate falla (aviso post-merge). Los gates reproducibles son JaCoCo + SpotBugs + OSV.
+  # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  sonar:
+    name: SonarCloud (informe)
+    # H10: se activa con la VARIABLE de repositorio SONAR_ENABLED=true (Settings → Secrets and variables → Actions → Variables). Sin ella el
+    # trabajo figura OMITIDO (gris), no en verde; con ella pero sin el secreto, FALLA con un mensaje claro. Antes terminaba en verde sin
+    # haber analizado nada.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.SONAR_ENABLED == 'true'
+    needs: [test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}    # por entorno: nunca por la línea de comandos del proceso
+    steps:
+      - name: Falta el secreto SONAR_TOKEN
+        if: env.SONAR_TOKEN == ''
+        run: |
+          echo "::error title=SonarCloud sin credencial::SONAR_ENABLED=true pero el secreto SONAR_TOKEN no está configurado (docs/24 §4)."
+          exit 1
+      - name: "Código (historial completo, porque Sonar atribuye las líneas nuevas con git blame)"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: JDK 21
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - name: Caché del repositorio Maven (una POR TRABAJO)
+        # Clave por trabajo (github.job): cada trabajo tiene una huella distinta (dependencies ≈132 MiB, static-analysis ≈178 MiB,
+        # test más: surefire, failsafe, proveedores...). Con una clave compartida GUARDABA el primero en terminar y el resto
+        # restauraba una caché incompleta y volvía a descargar lo que faltaba en cada corrida (docs/25 H7). restore-keys parte de la
+        # caché anterior del mismo trabajo cuando cambia un pom.xml. Ruta distinta de ~/.m2/wrapper: no se desalojan.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ github.job }}-
+      - name: Caché del Maven del wrapper
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      - name: Cobertura del trabajo de pruebas (la misma que mide el gate)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cobertura-jacoco
+          path: target/site/jacoco
+      - name: Análisis y publicación
+        env:
+          SONAR_ORG: ${{ github.repository_owner }}
+          SONAR_PROJECT: ${{ github.repository_owner }}_${{ github.event.repository.name }}
+        run: ./mvnw -Djacoco.skip=true compile sonar:sonar -Dsonar.organization="$SONAR_ORG" -Dsonar.projectKey="$SONAR_PROJECT"

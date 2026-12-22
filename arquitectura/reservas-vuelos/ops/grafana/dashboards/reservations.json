@@ -1,0 +1,846 @@
+{
+  "uid": "reservations-overview",
+  "title": "Reservas — API, dependencias y mensajería",
+  "tags": [
+    "reservas",
+    "etapa-19"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "API",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Peticiones por segundo (por método y estado)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (method, status) (rate(http_server_requests_seconds_count{uri=~\"/api/v1/reservas.*\"}[5m]))",
+          "legendFormat": "{{method}} {{status}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Latencia del alta (POST) — p50 / p95 / p99",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_server_requests_seconds_bucket{method=\"POST\",uri=\"/api/v1/reservas\"}[5m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{method=\"POST\",uri=\"/api/v1/reservas\"}[5m])))",
+          "legendFormat": "p95"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket{method=\"POST\",uri=\"/api/v1/reservas\"}[5m])))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Tiempo por tramo del plazo (p95)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(reservations_request_stage_seconds_bucket[5m])))",
+          "legendFormat": "{{stage}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Reservas escritas por minuto (por tipo)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (type) (rate(reservations_events_recorded_total[5m])) * 60",
+          "legendFormat": "{{type}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Porcentaje de escrituras con 5xx",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(http_server_requests_seconds_count{method=~\"POST|PUT|DELETE\",uri=~\"/api/v1/reservas.*\",status=~\"5..\"}[5m])) / sum(rate(http_server_requests_seconds_count{method=~\"POST|PUT|DELETE\",uri=~\"/api/v1/reservas.*\"}[5m]))",
+          "legendFormat": "5xx"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Respuestas degradadas y rechazos de seguridad",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (reason) (rate(reservations_catalog_fallback_total[5m]))",
+          "legendFormat": "degradada {{reason}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (status) (rate(reservations_security_rejected_total[5m]))",
+          "legendFormat": "rechazo {{status}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "Dependencias",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "Estado de los circuitos (0 cerrado, 1 semiabierto, 2 abierto)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 18
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "reservations_circuit_state",
+          "legendFormat": "{{dependency}}"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Llamadas al catálogo por resultado (p95 en segundos)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 8,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(reservations_catalog_calls_seconds_bucket[5m])))",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Pool de conexiones (activas y pendientes)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 16,
+        "y": 18
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hikaricp_connections_active",
+          "legendFormat": "activas"
+        },
+        {
+          "refId": "B",
+          "expr": "hikaricp_connections_pending",
+          "legendFormat": "pendientes"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "Mensajería",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Outbox: pendientes y antigüedad del más viejo (s)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 25
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "reservations_messaging_pending",
+          "legendFormat": "pendientes"
+        },
+        {
+          "refId": "B",
+          "expr": "reservations_messaging_oldest_seconds",
+          "legendFormat": "el más viejo (s)"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Lag de entrega de extremo a extremo (p95)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 25
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, type) (rate(reservations_messaging_delivery_latency_seconds_bucket[10m])))",
+          "legendFormat": "{{type}}"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Mensajes muertos y publicaciones por resultado",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 25
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "reservations_messaging_dlq_size",
+          "legendFormat": "cola de muertos"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (outcome) (rate(reservations_messaging_published_total[5m]))",
+          "legendFormat": "publicación {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "type": "row",
+      "title": "Logs (requiere el perfil observability-logs)",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 33
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 31,
+      "type": "logs",
+      "title": "Errores y avisos",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 34
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service_name=\"flight-reservations\", level=~\"ERROR|WARN\"} | json"
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "type": "row",
+      "title": "Diagnóstico: causas, caché, circuitos y tareas (auditoría etapa 20)",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 44
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 41,
+      "type": "timeseries",
+      "title": "Errores por código de aplicación",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 45
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (codigo) (rate(reservations_errors_total[5m]))",
+          "legendFormat": "{{codigo}}"
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "type": "timeseries",
+      "title": "Peticiones por código de error (http.server.requests)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 45
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (error_code) (rate(http_server_requests_seconds_count{error_code!=\"none\"}[5m]))",
+          "legendFormat": "{{error_code}}"
+        }
+      ]
+    },
+    {
+      "id": 43,
+      "type": "timeseries",
+      "title": "Idempotencia, degradadas y llamadas al catálogo por alta",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 45
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(reservations_idempotency_hits_total[5m])",
+          "legendFormat": "claves repetidas"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (source) (rate(reservations_responses_degraded_total[5m]))",
+          "legendFormat": "degradada {{source}}"
+        },
+        {
+          "refId": "C",
+          "expr": "rate(reservations_request_catalog_calls_sum[5m]) / rate(reservations_request_catalog_calls_count[5m])",
+          "legendFormat": "ciudades al origen por alta"
+        }
+      ]
+    },
+    {
+      "id": 44,
+      "type": "timeseries",
+      "title": "Caché de aeropuertos: aciertos / (aciertos + fallos)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 53
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(reservations_cache_hits_total[5m]) / (rate(reservations_cache_hits_total[5m]) + rate(reservations_cache_misses_total[5m]))",
+          "legendFormat": "tasa de aciertos"
+        },
+        {
+          "refId": "B",
+          "expr": "reservations_cache_size",
+          "legendFormat": "tamaño"
+        }
+      ]
+    },
+    {
+      "id": 45,
+      "type": "timeseries",
+      "title": "Caché: errores, expulsiones, invalidaciones y copia local",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 53
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(reservations_cache_errors_total[5m])",
+          "legendFormat": "errores"
+        },
+        {
+          "refId": "B",
+          "expr": "rate(reservations_cache_evictions_total[5m])",
+          "legendFormat": "expulsiones"
+        },
+        {
+          "refId": "C",
+          "expr": "rate(reservations_cache_invalidations_total[5m])",
+          "legendFormat": "invalidaciones"
+        },
+        {
+          "refId": "D",
+          "expr": "rate(reservations_cache_local_fallback_total[5m])",
+          "legendFormat": "copia local"
+        }
+      ]
+    },
+    {
+      "id": 46,
+      "type": "timeseries",
+      "title": "Catálogo no disponible por causa",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 53
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (kind) (rate(reservations_catalog_unavailable_total[5m]))",
+          "legendFormat": "{{kind}}"
+        }
+      ]
+    },
+    {
+      "id": 47,
+      "type": "timeseries",
+      "title": "Circuitos: tasa de fallos y de llamadas lentas (%)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 61
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "reservations_circuit_failure_rate",
+          "legendFormat": "fallos {{dependency}}"
+        },
+        {
+          "refId": "B",
+          "expr": "reservations_circuit_slow_call_rate",
+          "legendFormat": "lentas {{dependency}}"
+        }
+      ]
+    },
+    {
+      "id": 48,
+      "type": "timeseries",
+      "title": "Circuitos: llamadas rechazadas y reintentos",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 61
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (dependency) (rate(reservations_circuit_rejected_total[5m]))",
+          "legendFormat": "rechazadas {{dependency}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (dependency) (rate(reservations_retry_attempts_total[5m]))",
+          "legendFormat": "reintentos {{dependency}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (dependency) (rate(reservations_retry_recovered_total[5m]))",
+          "legendFormat": "curados {{dependency}}"
+        }
+      ]
+    },
+    {
+      "id": 49,
+      "type": "timeseries",
+      "title": "Claves del emisor: descargas fallidas y salud",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 61
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (category) (rate(reservations_security_jwks_refresh_failures_total[5m]))",
+          "legendFormat": "falla {{category}}"
+        },
+        {
+          "refId": "B",
+          "expr": "reservations_security_jwks_healthy",
+          "legendFormat": "sana (1) / caída (0)"
+        }
+      ]
+    },
+    {
+      "id": 50,
+      "type": "timeseries",
+      "title": "Mensajes: recibidos por resultado, en cuarentena y muertos",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 69
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(reservations_messaging_consumed_total[5m]))",
+          "legendFormat": "recibido {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (reason) (rate(reservations_messaging_quarantined_total[5m]))",
+          "legendFormat": "cuarentena {{reason}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (reason) (rate(reservations_messaging_dead_total[5m]))",
+          "legendFormat": "muerto {{reason}}"
+        },
+        {
+          "refId": "D",
+          "expr": "rate(reservations_messaging_unroutable_total[5m])",
+          "legendFormat": "sin cola"
+        },
+        {
+          "refId": "E",
+          "expr": "rate(reservations_messaging_consumer_poisoned_total[5m])",
+          "legendFormat": "venenosos"
+        }
+      ]
+    },
+    {
+      "id": 51,
+      "type": "timeseries",
+      "title": "Outbox: publicados, en revisión y muestreo",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 69
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "reservations_messaging_dispatched",
+          "legendFormat": "publicados (acumulado)"
+        },
+        {
+          "refId": "B",
+          "expr": "reservations_messaging_failed",
+          "legendFormat": "en revisión manual"
+        },
+        {
+          "refId": "C",
+          "expr": "time() - reservations_messaging_sample_epoch",
+          "legendFormat": "edad de la muestra (s)"
+        }
+      ]
+    },
+    {
+      "id": 52,
+      "type": "timeseries",
+      "title": "Tareas programadas: duración p95 y salud de la base",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 69
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, task) (rate(reservations_scheduler_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95 {{task}}"
+        },
+        {
+          "refId": "B",
+          "expr": "reservations_health_up{component=\"db\"}",
+          "legendFormat": "base sana (1) / caída (0)"
+        }
+      ]
+    },
+    {
+      "id": 60,
+      "type": "row",
+      "title": "Por operación de negocio (etapa 21)",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 77
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 61,
+      "type": "timeseries",
+      "title": "Latencia p95 por operación",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 78
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, operation) (rate(http_server_requests_seconds_bucket{operation!=\"other\"}[5m])))",
+          "legendFormat": "{{operation}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 62,
+      "type": "timeseries",
+      "title": "Tasa de error 5xx por operación",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 78
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (operation) (rate(http_server_requests_seconds_count{status=~\"5..\",operation!=\"other\"}[5m])) / sum by (operation) (rate(http_server_requests_seconds_count{operation!=\"other\"}[5m]))",
+          "legendFormat": "{{operation}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

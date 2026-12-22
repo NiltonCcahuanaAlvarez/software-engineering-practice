@@ -1,0 +1,171 @@
+# Docker Desktop en Windows 11: usar Linux containers (backend WSL 2).
+# PostgreSQL se ejecuta en Docker; no requiere el servicio PostgreSQL de Windows.
+services:
+  rabbitmq:
+    image: rabbitmq:4.2-management
+    profiles: [messaging, full]
+    environment:
+      RABBITMQ_DEFAULT_USER: ${BROKER_USER:-reservations_local}
+      RABBITMQ_DEFAULT_PASS: ${BROKER_PASSWORD:-reservations_local_only}
+      RABBITMQ_DEFAULT_VHOST: ${BROKER_VHOST:-reservations}
+    ports:
+      - "127.0.0.1:${BROKER_PORT:-5672}:5672"
+      - "127.0.0.1:${BROKER_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, ping]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  redis:
+    image: redis:7.4-alpine
+    profiles: [cache, full]
+    command: [redis-server, --maxmemory, 8mb, --maxmemory-policy, allkeys-lru, --save, "", --appendonly, "no"]
+    ports:
+      - "127.0.0.1:${CACHE_REDIS_PORT:-6380}:6379"
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+  # Catálogo de ciudades de demostración (perfil `catalog`): cumple el contrato GET /cities?airportCode=XXX y permite
+  # tirar y levantar la dependencia a mano para ver abrirse y cerrarse el circuito (docs/18-implementacion-resiliencia.md §6).
+  api-catalog:
+    image: python:3.12-alpine
+    profiles: [catalog, full]
+    command: [python, -u, /app/server.py]
+    volumes:
+      - ./scripts/api-catalog-stub:/app:ro
+    ports:
+      - "127.0.0.1:${CATALOG_PORT:-8081}:8080"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2).status == 200 else 1)"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME:-reservations}
+      POSTGRES_USER: ${DB_USER:-reservations}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-reservations_dev}
+      TZ: UTC
+    ports:
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+  # La propia aplicación (etapa 22, docs/22-dockerfile.md). Opt-in: sin el perfil `app` (o `full`) nada cambia para quien corre la
+  # aplicación desde el IDE, y `docker compose up -d postgres` sigue levantando sólo la base. Un solo comando para todo el sistema:
+  #   docker compose --profile full up -d --build      (la app + PostgreSQL + Redis + RabbitMQ + catálogo)
+  #   docker compose --profile app  up -d --build      (la app + PostgreSQL)
+  # `full` sólo AÑADE los contenedores; que la app los use lo deciden las variables de abajo (ver .env.example).
+  # Usa el puerto 8080 del anfitrión: si la app corre desde el IDE, parar una de las dos o cambiar APP_PORT.
+  reservations:
+    profiles: [app, full]
+    image: flight-reservations:${SERVICE_VERSION:-local}
+    build:
+      context: .
+      args:
+        # Obligatorios en el Dockerfile (docs/23 H5). En local sirven valores descriptivos; el pipeline pasa el SHA real.
+        VERSION: ${SERVICE_VERSION:-local}
+        REVISION: ${GIT_SHA:-local-build}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # La imagen nace como producción (SPRING_PROFILES_ACTIVE=prod, docs/23 H3). Aquí se sobrescribe A PROPÓSITO: este servicio es
+      # sólo para desarrollo (HTTP sin TLS, base local). Un perfil sin archivo propio deja los valores de application.properties.
+      SPRING_PROFILES_ACTIVE: compose
+      # Sin .env dentro de la imagen: todo entra por aquí. Los valores por omisión son de desarrollo (los mismos que .env.example).
+      ENVIRONMENT: compose
+      SERVICE_VERSION: ${SERVICE_VERSION:-local}
+      DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-reservations}
+      DB_USER: ${DB_USER:-reservations}
+      DB_PASSWORD: ${DB_PASSWORD:-reservations_dev}
+      AIRPORT_CODES: ${AIRPORT_CODES:-LIM,CUZ,AQP}
+      # Gestión: escucha en todas las interfaces DEL CONTENEDOR (Prometheus de la red de compose podría llegar) y NO se publica
+      # en `ports`, de modo que desde el anfitrión es inalcanzable.
+      MANAGEMENT_ADDRESS: 0.0.0.0
+      # Identidad: sin emisor configurado la API rechaza todos los tokens (docs/16, SecurityConfiguration).
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_JWK_SET_URI: ${OIDC_JWK_SET_URI:-}
+      # Dependencias opcionales: apagadas por omisión; con `--profile full` se pueden encender sin tocar la imagen.
+      MESSAGING_ENABLED: ${MESSAGING_ENABLED:-false}
+      MESSAGING_CONSUMER_ENABLED: ${MESSAGING_CONSUMER_ENABLED:-false}
+      BROKER_HOST: rabbitmq
+      BROKER_USER: ${BROKER_USER:-reservations_local}
+      BROKER_PASSWORD: ${BROKER_PASSWORD:-reservations_local_only}
+      BROKER_VHOST: ${BROKER_VHOST:-reservations}
+      AIRPORT_CACHE_REDIS_ENABLED: ${AIRPORT_CACHE_REDIS_ENABLED:-false}
+      SPRING_DATA_REDIS_HOST: redis
+      AIRPORT_PROVIDER_ENABLED: ${AIRPORT_PROVIDER_ENABLED:-false}
+      RESERVATIONS_AIRPORT_PROVIDER_BASE_URL: http://api-catalog:8080
+      RESERVATIONS_AIRPORT_PROVIDER_AUTH_VALUE: ${CATALOG_API_KEY:-stub-local-only}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    # Endurecimiento: el único directorio que escribe la aplicación es /tmp (el Tomcat embebido crea ahí su directorio de trabajo).
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # El apagado elegante dura hasta 15 s (server.shutdown=graceful + timeout-per-shutdown-phase); el plazo por omisión de
+    # Docker (10 s) lo cortaría con SIGKILL a mitad de una petición.
+    stop_grace_period: 25s
+    restart: unless-stopped
+  # Observabilidad local, opt-in y gratuita (docs/19-observabilidad.md §7.2): `--profile observability` levanta Prometheus y
+  # Grafana; `--profile observability-logs` suma Loki y Alloy. Todo imágenes open source, sin cuentas. Son perfiles aparte
+  # porque consumen memoria (estimación, no medida: ~0,5-0,8 GB y ~0,4 GB más). La aplicación corre en el anfitrión.
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    profiles: [observability]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d", "--web.enable-lifecycle"]
+    volumes:
+      - ./ops/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./docs/ops:/etc/prometheus/rules:ro
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9091}:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+  grafana:
+    image: grafana/grafana-oss:11.4.0
+    profiles: [observability]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-grafana_local_only}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    depends_on: [prometheus]
+  loki:
+    image: grafana/loki:3.3.2
+    profiles: [observability-logs]
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    ports:
+      - "127.0.0.1:${LOKI_PORT:-3100}:3100"
+  alloy:
+    image: grafana/alloy:v1.5.1
+    profiles: [observability-logs]
+    command: ["run", "--server.http.listen-addr=0.0.0.0:12345", "/etc/alloy/config.alloy"]
+    volumes:
+      - ./ops/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - ./logs:/logs:ro
+    depends_on: [loki]
+volumes:
+  rabbitmq_data:
+  postgres_data:

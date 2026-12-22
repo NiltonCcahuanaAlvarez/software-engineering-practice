@@ -1,0 +1,134 @@
+# Reglas de alerta de Prometheus para la observabilidad (etapa 19, docs/19-observabilidad.md §6).
+# Complementan a resilience-alerts.yml (circuitos, reintentos, outbox). Se recolectan del puerto de gestión
+# (management.server.port, 9090): no hace falta ningún token, el límite es la red (ManagementSecurityConfiguration).
+# Despiertan a alguien (severity: page) sólo las que describen un daño al usuario AHORA y exigen una acción humana inmediata;
+# el resto abre un ticket. Ningún umbral proviene de una medición real: son puntos de partida a recalibrar con una semana de tráfico.
+groups:
+  - name: reservations-observability
+    rules:
+      # Todo: nadie puede reservar.
+      - alert: InstanciaCaida
+        expr: up{job="reservations"} == 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "La instancia {{ $labels.instance }} no responde al scrape desde hace más de 2 min"
+          impact: "Nadie puede crear, modificar ni cancelar reservas en esa instancia"
+          action: "Revisar el proceso o contenedor; buscar event=app.stopping y el último nivel ERROR en los logs; reiniciar y abrir incidente"
+
+      # Más de 1 de cada 20 altas/cambios/cancelaciones falla (incluye los 503 de dependencias: el usuario perdió el intento).
+      - alert: ErroresEnEscrituras
+        expr: |
+          sum(rate(http_server_requests_seconds_count{method=~"POST|PUT|DELETE",uri=~"/api/v1/reservas.*",status=~"5.."}[5m]))
+            / sum(rate(http_server_requests_seconds_count{method=~"POST|PUT|DELETE",uri=~"/api/v1/reservas.*"}[5m])) > 0.05
+          and sum(rate(http_server_requests_seconds_count{method=~"POST|PUT|DELETE",uri=~"/api/v1/reservas.*"}[5m])) > 0.03
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "Más del 5 % de las escrituras responde 5xx (con al menos ~10 peticiones en 5 min)"
+          impact: "Las altas, modificaciones o cancelaciones fallan con frecuencia"
+          action: "Mirar reservations_persistence_unavailable_total, reservations_circuit_state y los registros nivel ERROR; la causa casi siempre está en una de esas tres"
+
+      # Un defecto, no una dependencia caída: hace falta cambiar código.
+      - alert: ErrorInterno500
+        expr: |
+          (increase(http_server_requests_seconds_count{status="500"}[10m]) > 0)
+          or (http_server_requests_seconds_count{status="500"} > 0 unless http_server_requests_seconds_count{status="500"} offset 10m)
+        labels: {severity: ticket}
+        annotations:
+          summary: "Hay respuestas 500 (error interno) en los últimos 10 min"
+          impact: "Algunas peticiones fallan por un defecto del sistema, no por una dependencia"
+          action: "Buscar event=error.unexpected en los logs: errorClass, rootCause y frames dicen dónde. Sube a ErroresEnEscrituras si crece"
+
+      # El POST tiene un plazo de 4 s: con p95 > 3 s muchas altas están por vencer.
+      - alert: LatenciaDelPostAlta
+        expr: histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{method="POST",uri="/api/v1/reservas"}[10m]))) > 3
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "El p95 del alta supera 3 s (plazo de 4 s)"
+          impact: "Las altas están cerca de su plazo y algunas vencerán con 503"
+          action: "Mirar reservations_request_stage_seconds por stage (reads, catalog, write) para ver qué tramo crece"
+
+      # Si el emisor de identidad no responde, nadie puede autenticarse aunque el servicio funcione.
+      - alert: IdPNoDisponible
+        expr: |
+          (increase(reservations_security_rejected_total{status="503"}[5m]) > 0)
+          or (reservations_security_rejected_total{status="503"} > 0 unless reservations_security_rejected_total{status="503"} offset 5m)
+        for: 3m
+        labels: {severity: page}
+        annotations:
+          summary: "No se puede verificar la identidad: el emisor/JWKS no responde"
+          impact: "Los clientes con un token que no está en caché no pueden entrar; las claves en caché se toleran hasta 1 h"
+          action: "Verificar el emisor y el jwk-set-uri; buscar event=dependency.call dependency=jwks. Si ya se agotó la tolerancia de 1 h es una emergencia"
+
+      # Abuso o un cliente mal configurado; el límite de peticiones protege al resto.
+      - alert: AutenticacionAnomala
+        expr: sum(rate(reservations_security_rejected_total{status=~"401|429"}[5m])) > 5
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Más de 5 rechazos 401/429 por segundo sostenidos"
+          impact: "Posible abuso, o un cliente reintentando con credenciales inválidas"
+          action: "Buscar event=security.rejected agrupado por actorRef; bloquear en el proxy si es un ataque"
+
+      # --- Auditoría de la etapa 20 (docs/20-auditoria-observabilidad.md §1, O-07): lo que antes podía romperse sin que nadie se enterara ---
+
+      # El muestreo del outbox se cae con la base: pending/oldest quedan en -1 y OutboxAtrasado deja de ver. Sin esto, sin alerta.
+      - alert: MuestraDeMensajeriaVieja
+        expr: time() - reservations_messaging_sample_epoch > 180
+        for: 2m
+        labels: {severity: ticket}
+        annotations:
+          summary: "El estado del outbox no se muestrea desde hace más de 3 min"
+          impact: "OutboxAtrasado y MensajesMuertos no ven la realidad mientras tanto"
+          action: "Buscar event=task.failed task=metrics-refresh en los logs; casi siempre es la base de datos"
+
+      # Mensajes en cuarentena o en revisión manual (filas DEAD / LEGACY_REVIEW): alguien tiene que decidir qué hacer con ellos.
+      - alert: MensajesEnRevisionManual
+        expr: reservations_messaging_failed > 0
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Hay mensajes del outbox/inbox en revisión manual o muertos"
+          impact: "Algunas notificaciones no se entregarán hasta que una persona decida"
+          action: "Buscar event=messaging.rejected y event=messaging.dead; la razón y el messageId están en el registro"
+      - alert: MensajeEnCuarentena
+        expr: |
+          (increase(reservations_messaging_quarantined_total[10m]) > 0)
+          or (reservations_messaging_quarantined_total > 0 unless reservations_messaging_quarantined_total offset 10m)
+        labels: {severity: ticket}
+        annotations:
+          summary: "El inbox puso un mensaje en cuarentena (razón: {{ $labels.reason }})"
+          impact: "Una notificación no se envía: evento viejo, conflicto de versión o contenido inválido"
+          action: "Buscar event=messaging.rejected reason={{ $labels.reason }}: lleva el messageId y la correlación"
+      - alert: MensajeVenenoso
+        expr: |
+          (increase(reservations_messaging_consumer_poisoned_total[10m]) > 0)
+          or (reservations_messaging_consumer_poisoned_total > 0 unless reservations_messaging_consumer_poisoned_total offset 10m)
+        labels: {severity: ticket}
+        annotations:
+          summary: "El consumidor apartó un mensaje a la DLQ tras 5 fallos seguidos"
+          impact: "Una notificación no se entrega"
+          action: "Buscar event=messaging.poisoned: lleva el messageId y la clase del error"
+
+      # El emisor de identidad no responde pero todavía se tolera con las claves en caché (hasta 1 h): el aviso llega ANTES del daño.
+      - alert: JwksSinRefrescar
+        expr: reservations_security_jwks_healthy == 0
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "No se pueden descargar las claves del emisor desde hace más de 5 min"
+          impact: "Hoy nadie lo nota; al agotarse la tolerancia de 1 h nadie podrá autenticarse (IdPNoDisponible)"
+          action: "Verificar el emisor y el jwk-set-uri; buscar event=dependency.call dependency=jwks"
+
+      # La base caída sin tráfico no movía ningún contador: nadie se enteraba hasta la primera petición.
+      - alert: SaludDeBaseDeDatos
+        expr: reservations_health_up{component="db"} == 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "La base de datos no responde a la sonda de salud desde hace más de 2 min"
+          impact: "Las próximas peticiones fallarán aunque hoy no haya tráfico"
+          action: "Revisar PostgreSQL y el pool; confirmar con event=dependency.call dependency=database"
+

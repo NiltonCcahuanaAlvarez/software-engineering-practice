@@ -1,0 +1,201 @@
+# Pruebas de las reglas de alerta con promtool (auditoría de la etapa 20, hallazgo O-05; docs/20-auditoria-observabilidad.md).
+# Se ejecutan en `mvn verify` (AlertRulesPromtoolIT) y a mano con:
+#   docker run --rm --entrypoint promtool -v "${PWD}:/repo" -w /repo/ops/prometheus/tests prom/prometheus:v3.0.1 test rules alerts.test.yml
+#
+# Por qué existen: Micrometer crea un contador en su PRIMER evento, con valor 1 y sin un 0 previo, y increase() no ve un salto desde
+# "ausente". Las alertas escritas como `increase(x[w]) > 0` callaban justo ante la primera vez que ocurría lo que vigilan. Las reglas
+# usan ahora `(increase(x[w]) > 0) or (x > 0 unless x offset w)`; cada caso de abajo fija una de las tres situaciones que importan:
+#   nace con 1 (debe alertar), estable y viejo (no debe), reinicio sin eventos nuevos (no debe).
+rule_files: [../../../docs/ops/observability-alerts.yml, ../../../docs/ops/resilience-alerts.yml]
+evaluation_interval: 1m
+tests:
+  # ErrorInterno500: el primer 500 (la serie nace con 1) alerta
+  - interval: 1m
+    input_series:
+      - series: "http_server_requests_seconds_count{status=\"500\",method=\"POST\",uri=\"/api/v1/reservas\"}"
+        values: "_ _ _ 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ErrorInterno500
+        exp_alerts:
+          - {exp_labels: {severity: "ticket", status: "500", method: "POST", uri: "/api/v1/reservas"}, exp_annotations: {summary: "Hay respuestas 500 (error interno) en los últimos 10 min", impact: "Algunas peticiones fallan por un defecto del sistema, no por una dependencia", action: "Buscar event=error.unexpected en los logs: errorClass, rootCause y frames dicen dónde. Sube a ErroresEnEscrituras si crece"}}
+  # ErrorInterno500: un 500 viejo y estable (hace más de 10 min) no alerta
+  - interval: 1m
+    input_series:
+      - series: "http_server_requests_seconds_count{status=\"500\",method=\"POST\",uri=\"/api/v1/reservas\"}"
+        values: "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ErrorInterno500
+        exp_alerts: []
+  # ErrorInterno500: un reinicio sin eventos nuevos (el contador vuelve a 0) no alerta
+  - interval: 1m
+    input_series:
+      - series: "http_server_requests_seconds_count{status=\"500\",method=\"POST\",uri=\"/api/v1/reservas\"}"
+        values: "5 5 5 5 0 0 0 0 0 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ErrorInterno500
+        exp_alerts: []
+  # ErrorInterno500: un contador que ya existía en 0 también alerta
+  - interval: 1m
+    input_series:
+      - series: "http_server_requests_seconds_count{status=\"500\",method=\"POST\",uri=\"/api/v1/reservas\"}"
+        values: "0 0 0 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ErrorInterno500
+        exp_alerts:
+          - {exp_labels: {severity: "ticket", status: "500", method: "POST", uri: "/api/v1/reservas"}, exp_annotations: {summary: "Hay respuestas 500 (error interno) en los últimos 10 min", impact: "Algunas peticiones fallan por un defecto del sistema, no por una dependencia", action: "Buscar event=error.unexpected en los logs: errorClass, rootCause y frames dicen dónde. Sube a ErroresEnEscrituras si crece"}}
+  # CatalogoRechazaLaIntegracion (page): la primera credencial rechazada alerta
+  - interval: 1m
+    input_series:
+      - series: "reservations_catalog_client_error_total{status=\"401\"}"
+        values: "_ _ _ 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CatalogoRechazaLaIntegracion
+        exp_alerts:
+          - {exp_labels: {severity: "page", status: "401"}, exp_annotations: {summary: "El catálogo devuelve 401 de forma permanente: revisar credencial, ruta y contrato"}}
+  # CatalogoRechazaLaIntegracion: una credencial rechazada hace más de 5 min y sin novedades no alerta
+  - interval: 1m
+    input_series:
+      - series: "reservations_catalog_client_error_total{status=\"401\"}"
+        values: "2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: CatalogoRechazaLaIntegracion
+        exp_alerts: []
+  # IdPNoDisponible (page): el primer 503 del emisor, sostenido 3 min, alerta
+  - interval: 1m
+    input_series:
+      - series: "reservations_security_rejected_total{status=\"503\"}"
+        values: "_ _ _ 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: IdPNoDisponible
+        exp_alerts:
+          - {exp_labels: {severity: "page", status: "503"}, exp_annotations: {summary: "No se puede verificar la identidad: el emisor/JWKS no responde", impact: "Los clientes con un token que no está en caché no pueden entrar; las claves en caché se toleran hasta 1 h", action: "Verificar el emisor y el jwk-set-uri; buscar event=dependency.call dependency=jwks. Si ya se agotó la tolerancia de 1 h es una emergencia"}}
+  # IdPNoDisponible: 503 antiguos y estables no alertan
+  - interval: 1m
+    input_series:
+      - series: "reservations_security_rejected_total{status=\"503\"}"
+        values: "4 4 4 4 4 4 4 4 4 4 4 4 4 4 4"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: IdPNoDisponible
+        exp_alerts: []
+  # MensajeEnCuarentena: la primera cuarentena alerta
+  - interval: 1m
+    input_series:
+      - series: "reservations_messaging_quarantined_total{reason=\"VERSION_CONFLICT\"}"
+        values: "_ _ _ 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: MensajeEnCuarentena
+        exp_alerts:
+          - {exp_labels: {severity: "ticket", reason: "VERSION_CONFLICT"}, exp_annotations: {summary: "El inbox puso un mensaje en cuarentena (razón: VERSION_CONFLICT)", impact: "Una notificación no se envía: evento viejo, conflicto de versión o contenido inválido", action: "Buscar event=messaging.rejected reason=VERSION_CONFLICT: lleva el messageId y la correlación"}}
+  # MensajeVenenoso: el primer mensaje venenoso alerta
+  - interval: 1m
+    input_series:
+      - series: "reservations_messaging_consumer_poisoned_total"
+        values: "_ _ _ 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: MensajeVenenoso
+        exp_alerts:
+          - {exp_labels: {severity: "ticket"}, exp_annotations: {summary: "El consumidor apartó un mensaje a la DLQ tras 5 fallos seguidos", impact: "Una notificación no se entrega", action: "Buscar event=messaging.poisoned: lleva el messageId y la clase del error"}}
+  # SaludDeBaseDeDatos (page): la base caída sin tráfico alerta a los 2 min
+  - interval: 1m
+    input_series:
+      - series: "reservations_health_up{component=\"db\"}"
+        values: "1 1 0 0 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SaludDeBaseDeDatos
+        exp_alerts:
+          - {exp_labels: {severity: "page", component: "db"}, exp_annotations: {summary: "La base de datos no responde a la sonda de salud desde hace más de 2 min", impact: "Las próximas peticiones fallarán aunque hoy no haya tráfico", action: "Revisar PostgreSQL y el pool; confirmar con event=dependency.call dependency=database"}}
+  # SaludDeBaseDeDatos: la base sana no alerta
+  - interval: 1m
+    input_series:
+      - series: "reservations_health_up{component=\"db\"}"
+        values: "1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SaludDeBaseDeDatos
+        exp_alerts: []
+  # SaludDeBaseDeDatos: sin sondear todavía (-1) no alerta
+  - interval: 1m
+    input_series:
+      - series: "reservations_health_up{component=\"db\"}"
+        values: "-1 -1 -1 -1 -1 -1 -1 -1 -1 -1"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SaludDeBaseDeDatos
+        exp_alerts: []
+  # JwksSinRefrescar: las claves del emisor sin descargar 5 min alerta antes de que se agote la tolerancia
+  - interval: 1m
+    input_series:
+      - series: "reservations_security_jwks_healthy"
+        values: "1 0 0 0 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: JwksSinRefrescar
+        exp_alerts:
+          - {exp_labels: {severity: "ticket"}, exp_annotations: {summary: "No se pueden descargar las claves del emisor desde hace más de 5 min", impact: "Hoy nadie lo nota; al agotarse la tolerancia de 1 h nadie podrá autenticarse (IdPNoDisponible)", action: "Verificar el emisor y el jwk-set-uri; buscar event=dependency.call dependency=jwks"}}
+  # JwksSinRefrescar: descarga sana no alerta
+  - interval: 1m
+    input_series:
+      - series: "reservations_security_jwks_healthy"
+        values: "1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: JwksSinRefrescar
+        exp_alerts: []
+  # MuestraDeMensajeriaVieja: el muestreo caído (epoch 0) alerta
+  - interval: 1m
+    input_series:
+      - series: "reservations_messaging_sample_epoch"
+        values: "0 0 0 0 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: MuestraDeMensajeriaVieja
+        exp_alerts:
+          - {exp_labels: {severity: "ticket"}, exp_annotations: {summary: "El estado del outbox no se muestrea desde hace más de 3 min", impact: "OutboxAtrasado y MensajesMuertos no ven la realidad mientras tanto", action: "Buscar event=task.failed task=metrics-refresh en los logs; casi siempre es la base de datos"}}
+  # MuestraDeMensajeriaVieja: una muestra de hace 10 s no alerta
+  - interval: 1m
+    input_series:
+      - series: "reservations_messaging_sample_epoch"
+        values: "530 530 530 530 530 530 530 530 530 530"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: MuestraDeMensajeriaVieja
+        exp_alerts: []
+  # MensajesEnRevisionManual: filas muertas o en revisión durante 10 min alertan
+  - interval: 1m
+    input_series:
+      - series: "reservations_messaging_failed"
+        values: "0 0 1 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: MensajesEnRevisionManual
+        exp_alerts:
+          - {exp_labels: {severity: "ticket"}, exp_annotations: {summary: "Hay mensajes del outbox/inbox en revisión manual o muertos", impact: "Algunas notificaciones no se entregarán hasta que una persona decida", action: "Buscar event=messaging.rejected y event=messaging.dead; la razón y el messageId están en el registro"}}
+  # MensajesEnRevisionManual: sin filas muertas no alerta
+  - interval: 1m
+    input_series:
+      - series: "reservations_messaging_failed"
+        values: "0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: MensajesEnRevisionManual
+        exp_alerts: []
+  # MensajesEnRevisionManual: el muestreo caído (-1) lo cubre MuestraDeMensajeriaVieja, no esta
+  - interval: 1m
+    input_series:
+      - series: "reservations_messaging_failed"
+        values: "-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: MensajesEnRevisionManual
+        exp_alerts: []

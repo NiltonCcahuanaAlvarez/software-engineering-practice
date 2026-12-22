@@ -1,0 +1,984 @@
+openapi: 3.0.3
+info:
+  description: "API protegida por JWT y propiedad de reserva. UsuarioId debe coincidir\
+    \ con la identidad vinculada; listados restringidos al propietario. Pasajeros\
+    \ requieren permiso explícito. Idempotency-Key es única por usuario. DTOs propios,\
+    \ UTC, importes decimales, ETag/If-Match. Máximo 9 pasajeros y body 64 KiB por\
+    \ defecto. No-store en respuestas sensibles."
+  title: API de reservas de vuelos
+  version: 1.4.0
+servers:
+- url: /api/v1
+security:
+- bearerAuth: []
+tags:
+- description: "Creación, consulta, modificación y cancelación de reservas"
+  name: Reservas
+paths:
+  /reservas:
+    get:
+      description: "Filtros AND; incluye canceladas si no se filtra estado. Orden\
+        \ estable de alta ascendente. Cursores ligados a filtros y límite, sin instantá\
+        nea entre páginas. Cursor inválido/incompatible: 400. Sin coincidencias: 200\
+        \ con items vacío."
+      operationId: listarReservas
+      parameters:
+      - in: query
+        name: usuarioId
+        required: false
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: "^[A-Za-z0-9_-]+$"
+      - in: query
+        name: estado
+        required: false
+        schema:
+          $ref: "#/components/schemas/EstadoReserva"
+      - in: query
+        name: limite
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 20
+          maximum: 100
+          minimum: 1
+      - in: query
+        name: cursor
+        required: false
+        schema:
+          type: string
+          maxLength: 2048
+          minLength: 1
+      - in: header
+        name: If-None-Match
+        required: false
+        schema:
+          type: string
+          maxLength: 4096
+          minLength: 0
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginaReservasResponse"
+          description: Página de reservas
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "304":
+          description: Página sin cambios; sin cuerpo y no-store
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            ETag:
+              schema:
+                type: string
+              style: simple
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "400":
+          $ref: "#/components/responses/SolicitudInvalida"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Token ausente o inválido
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            WWW-Authenticate:
+              schema:
+                type: string
+                example: Bearer
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: "Scope insuficiente, identidad no vinculada o usuarioId incompatible"
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Cuota local o concurrencia excedida
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            Retry-After:
+              schema:
+                type: string
+                example: "60"
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        default:
+          $ref: "#/components/responses/ErrorServicio"
+      summary: Listar reservas con cursor
+      tags:
+      - Reservas
+    post:
+      description: "Referencias existentes autorizadas. usuarioId debe coincidir con la identidad JWT vinculada. Idempotency-Key es única por usuario: repetir la misma solicitud con la misma clave devuelve la misma reserva, sin crear otra ni emitir otro evento; usarla con una solicitud distinta devuelve 409. No se crean maestros. Valida aeropuertos y fechas futuras. Notificación asíncrona."
+      operationId: crearReserva
+      parameters:
+      - description: "Clave única por usuario y operación, generada por el cliente."
+        in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          maxLength: 100
+          minLength: 0
+          pattern: "^[A-Za-z0-9._:-]+$"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CrearReservaRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReservaResponse"
+          description: Reserva creada
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            ETag:
+              description: Copiar a If-Match para modificar
+              schema:
+                type: string
+              style: simple
+            Location:
+              description: URI de la reserva
+              schema:
+                type: string
+              style: simple
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "400":
+          $ref: "#/components/responses/SolicitudInvalida"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Token ausente o inválido
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            WWW-Authenticate:
+              schema:
+                type: string
+                example: Bearer
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: "Scope insuficiente, identidad no vinculada o usuarioId incompatible"
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
+        "409":
+          $ref: "#/components/responses/Conflicto"
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Cuerpo demasiado grande
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Cuota local o concurrencia excedida
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            Retry-After:
+              schema:
+                type: string
+                example: "60"
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        default:
+          $ref: "#/components/responses/ErrorServicio"
+      summary: Crear una reserva
+      tags:
+      - Reservas
+  /reservas/{reservaId}:
+    delete:
+      description: "Cancelación lógica, sin cuerpo. Exige If-Match fuerte vigente;\
+        \ ausencia/formato inválido: 400; desactualizado: 409. Repetir con ETag vigente\
+        \ devuelve 200 sin nuevo evento. Conserva el recurso para GET."
+      operationId: cancelarReserva
+      parameters:
+      - in: path
+        name: reservaId
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 0
+          pattern: "^[A-Za-z0-9_-]+$"
+      - in: header
+        name: If-Match
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 0
+          pattern: "^\"[0-9]+-[a-f0-9]{64}\"$"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReservaResponse"
+          description: Reserva cancelada
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            ETag:
+              schema:
+                type: string
+              style: simple
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "400":
+          $ref: "#/components/responses/SolicitudInvalida"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Token ausente o inválido
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            WWW-Authenticate:
+              schema:
+                type: string
+                example: Bearer
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: "Scope insuficiente, identidad no vinculada o usuarioId incompatible"
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
+        "409":
+          $ref: "#/components/responses/Conflicto"
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Cuota local o concurrencia excedida
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            Retry-After:
+              schema:
+                type: string
+                example: "60"
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        default:
+          $ref: "#/components/responses/ErrorServicio"
+      summary: Cancelar una reserva
+      tags:
+      - Reservas
+    get:
+      description: "Incluye canceladas. Siempre lee el origen. If-None-Match coincidente\
+        \ devuelve 304 sin cuerpo. Cache-Control: no-store; el ETag no autoriza almacenar\
+        \ datos sensibles."
+      operationId: obtenerReserva
+      parameters:
+      - in: path
+        name: reservaId
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 0
+          pattern: "^[A-Za-z0-9_-]+$"
+      - in: header
+        name: If-None-Match
+        required: false
+        schema:
+          type: string
+          maxLength: 4096
+          minLength: 0
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReservaResponse"
+          description: Reserva vigente
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            ETag:
+              schema:
+                type: string
+              style: simple
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "304":
+          description: Representación sin cambios; sin cuerpo y no-store
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            ETag:
+              schema:
+                type: string
+              style: simple
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "400":
+          $ref: "#/components/responses/SolicitudInvalida"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Token ausente o inválido
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            WWW-Authenticate:
+              schema:
+                type: string
+                example: Bearer
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: "Scope insuficiente, identidad no vinculada o usuarioId incompatible"
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Cuota local o concurrencia excedida
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            Retry-After:
+              schema:
+                type: string
+                example: "60"
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        default:
+          $ref: "#/components/responses/ErrorServicio"
+      summary: Obtener una reserva
+      tags:
+      - Reservas
+    put:
+      description: "Reemplaza itinerario y pasajeros; propietario inmutable. If-Match\
+        \ debe ser el ETag fuerte completo de la lectura previa. No se aceptan listas,\
+        \ comodín ni tags débiles. Falta/formato inválido: 400; desactualizado: 409\
+        \ por decisión contractual. Una cancelada no admite cambios. Sin cambios devuelve\
+        \ misma revisión; no genera evento adicional."
+      operationId: actualizarReserva
+      parameters:
+      - in: path
+        name: reservaId
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 0
+          pattern: "^[A-Za-z0-9_-]+$"
+      - in: header
+        name: If-Match
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 0
+          pattern: "^\"[0-9]+-[a-f0-9]{64}\"$"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActualizarReservaRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReservaResponse"
+          description: Reserva actualizada
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            ETag:
+              schema:
+                type: string
+              style: simple
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "400":
+          $ref: "#/components/responses/SolicitudInvalida"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Token ausente o inválido
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            WWW-Authenticate:
+              schema:
+                type: string
+                example: Bearer
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: "Scope insuficiente, identidad no vinculada o usuarioId incompatible"
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
+        "409":
+          $ref: "#/components/responses/Conflicto"
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Cuerpo demasiado grande
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Cuota local o concurrencia excedida
+          headers:
+            Cache-Control:
+              description: No almacenar respuestas con datos sensibles
+              schema:
+                type: string
+                enum:
+                - no-store
+            Retry-After:
+              schema:
+                type: string
+                example: "60"
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+        default:
+          $ref: "#/components/responses/ErrorServicio"
+      summary: Reemplazar los datos editables
+      tags:
+      - Reservas
+components:
+  responses:
+    Conflicto:
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+      description: "CLAVE_IDEMPOTENCIA_UTILIZADA, REVISION_DESACTUALIZADA o RESERVA_CANCELADA.\
+        \ HTTP 409."
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            enum:
+            - no-store
+    ErrorServicio:
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+      description: "Error de protocolo HTTP, error interno o indisponibilidad. No\
+        \ incluye mensajes internos."
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            enum:
+            - no-store
+    NoEncontrado:
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+      description: "Reserva, itinerario o pasajero inexistente. HTTP 404."
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            enum:
+            - no-store
+    SolicitudInvalida:
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+      description: "Datos, parámetros, JSON o cabeceras inválidos; usuario o aeropuerto\
+        \ desconocido. HTTP 400."
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            enum:
+            - no-store
+  schemas:
+    ActualizarReservaRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        itinerarioId:
+          type: string
+          maxLength: 128
+          minLength: 0
+          pattern: "^[A-Za-z0-9_-]+$"
+        pasajeroIds:
+          type: array
+          items:
+            type: string
+            maxLength: 128
+            minLength: 0
+            pattern: "^[A-Za-z0-9_-]+$"
+          maxItems: 9
+          minItems: 0
+          uniqueItems: true
+      required:
+      - itinerarioId
+      - pasajeroIds
+    CrearReservaRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        itinerarioId:
+          type: string
+          maxLength: 128
+          minLength: 0
+          pattern: "^[A-Za-z0-9_-]+$"
+        pasajeroIds:
+          type: array
+          items:
+            type: string
+            maxLength: 128
+            minLength: 0
+            pattern: "^[A-Za-z0-9_-]+$"
+          maxItems: 9
+          minItems: 0
+          uniqueItems: true
+        usuarioId:
+          type: string
+          maxLength: 128
+          minLength: 0
+          pattern: "^[A-Za-z0-9_-]+$"
+      required:
+      - itinerarioId
+      - pasajeroIds
+      - usuarioId
+    DetalleError:
+      type: object
+      properties:
+        campo:
+          type: string
+        mensaje:
+          type: string
+      required:
+      - campo
+      - mensaje
+    ErrorResponse:
+      type: object
+      properties:
+        codigo:
+          type: string
+        detail:
+          type: string
+        detalles:
+          type: array
+          items:
+            $ref: "#/components/schemas/DetalleError"
+        instance:
+          type: string
+          format: uri
+        status:
+          type: integer
+          format: int32
+          maximum: 599
+          minimum: 400
+        title:
+          type: string
+        type:
+          type: string
+          format: uri
+      required:
+      - codigo
+      - detail
+      - instance
+      - status
+      - title
+      - type
+    EstadoReserva:
+      type: string
+      enum:
+      - ACTIVA
+      - CANCELADA
+    ItinerarioResponse:
+      type: object
+      properties:
+        id:
+          type: string
+        precio:
+          $ref: "#/components/schemas/PrecioResponse"
+        segmentos:
+          type: array
+          description: Orden ascendente; id y orden únicos dentro del itinerario.
+          items:
+            $ref: "#/components/schemas/SegmentoResponse"
+          minItems: 1
+      required:
+      - id
+      - precio
+      - segmentos
+    PaginaReservasResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReservaResponse"
+          maxItems: 100
+        siguienteCursor:
+          type: string
+          description: Cursor opaco; null al terminar.
+          maxLength: 2048
+          minLength: 1
+          nullable: true
+      required:
+      - items
+      - siguienteCursor
+    PasajeroResponse:
+      type: object
+      properties:
+        apellido:
+          type: string
+          example: Pérez
+          maxLength: 100
+          minLength: 1
+        fechaNacimiento:
+          type: string
+          format: date
+          example: 1990-01-01
+        id:
+          type: string
+        nombre:
+          type: string
+          example: Ana
+          maxLength: 100
+          minLength: 1
+      required:
+      - apellido
+      - fechaNacimiento
+      - id
+      - nombre
+    PrecioResponse:
+      type: object
+      description: "Precio del itinerario, no implica un cobro ni multiplicación por\
+        \ pasajeros."
+      properties:
+        importe:
+          type: string
+          example: "150.00"
+          pattern: "^(0|[1-9][0-9]{0,9})\\.[0-9]{2}$"
+        moneda:
+          type: string
+          example: PEN
+          pattern: "^[A-Z]{3}$"
+      required:
+      - importe
+      - moneda
+    ReservaResponse:
+      type: object
+      properties:
+        estado:
+          $ref: "#/components/schemas/EstadoReserva"
+        id:
+          type: string
+          example: "100"
+          maxLength: 128
+          minLength: 1
+          pattern: "^[A-Za-z0-9_-]+$"
+        itinerario:
+          $ref: "#/components/schemas/ItinerarioResponse"
+        pasajeros:
+          type: array
+          items:
+            $ref: "#/components/schemas/PasajeroResponse"
+          minItems: 1
+        revision:
+          type: string
+          description: Revisión informativa; para modificar copiar el header ETag
+            a If-Match.
+          example: "0"
+        usuario:
+          $ref: "#/components/schemas/UsuarioResponse"
+      required:
+      - estado
+      - id
+      - itinerario
+      - pasajeros
+      - revision
+      - usuario
+    SegmentoResponse:
+      type: object
+      properties:
+        aerolinea:
+          type: string
+          example: LATAM
+          maxLength: 100
+          minLength: 1
+        destino:
+          type: string
+          example: CUZ
+          maxLength: 10
+          minLength: 1
+        fechaVuelo:
+          type: string
+          format: date-time
+          example: 2030-12-01T15:00:00Z
+        id:
+          type: string
+        orden:
+          type: integer
+          format: int32
+          minimum: 1
+        origen:
+          type: string
+          example: LIM
+          maxLength: 10
+          minLength: 1
+      required:
+      - aerolinea
+      - destino
+      - fechaVuelo
+      - id
+      - orden
+      - origen
+    UsuarioResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          example: "10"
+      required:
+      - id
+  securitySchemes:
+    bearerAuth:
+      bearerFormat: JWT
+      description: "JWT firmado: iss, aud, exp y sub obligatorios. Scopes reservations:read\
+        \ para GET y reservations:write para escrituras. Identidad vinculada en PostgreSQL."
+      scheme: bearer
+      type: http

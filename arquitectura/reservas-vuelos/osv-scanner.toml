@@ -1,0 +1,24 @@
+# Excepciones del escaneo de dependencias (etapa 24; las lee scripts/ci/dependency-scan.sh). Cada una lleva su MOTIVO y una FECHA
+# DE CADUCIDAD: pasada la fecha la vulnerabilidad vuelve a romper el build. No es un cierre: es una deuda registrada.
+#
+# La clave de caducidad es `effectiveUntil` (OSV-Scanner v2.7.1 deprecó `ignoreUntil`, docs/25 H11). Se comprobó que caduca: con una
+# fecha pasada las dos vulnerabilidades reaparecen y el gate falla.
+#
+# Cada excepción que también aplica a la IMAGEN lleva su alias de Trivy en un comentario `# trivy: <ID>`: .trivyignore debe tener el mismo
+# identificador con la MISMA fecha. ExceptionsInSyncTest lo comprueba en cada `./mvnw test` (docs/25 H12): dos archivos, una sola verdad.
+#
+# spring-webmvc 6.2.19: la corrección sólo existe en 7.0.9 (Spring Framework 7 / Spring Boot 4, un cambio mayor). En Maven Central
+# 6.2.19 es la ÚLTIMA versión de la rama 6.2 y Spring Boot 3.5.16 la última 3.5.x (consultado el 2026-11-09): no hay hoy una versión
+# corregida a la que subir sin migrar de rama. No se evaluó si la aplicación es alcanzable por estas dos vulnerabilidades.
+
+# trivy: CVE-2026-47884
+[[IgnoredVulns]]
+id = "GHSA-j9f9-w8pj-32f8"
+effectiveUntil = 2026-12-31
+reason = "spring-webmvc 6.2.19 sin versión corregida en la rama 6.2 (sólo 7.0.9). Revisar al salir 6.2.20 o al migrar a Spring Boot 4."
+
+# trivy: CVE-2026-47890
+[[IgnoredVulns]]
+id = "GHSA-pc63-qcmh-9cmg"
+effectiveUntil = 2026-12-31
+reason = "spring-webmvc 6.2.19 sin versión corregida en la rama 6.2 (sólo 7.0.9). Revisar al salir 6.2.20 o al migrar a Spring Boot 4."

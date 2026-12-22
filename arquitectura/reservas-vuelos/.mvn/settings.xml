@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Etapa 23, H7: configuración GLOBAL de Maven del proyecto (.mvn/maven.config la carga con -gs; se FUSIONA con el
+     ~/.m2/settings.xml de cada quien, que sigue mandando).
+     flyway-database-postgresql declara en su pom un repositorio extra, maven.pkg.github.com/flyway/flyway-community-db-support,
+     que contesta 401 sin credenciales: cada build intentaba contactar a un tercero y dejaba marcas .lastUpdated. Todo lo que el
+     proyecto necesita está en Maven Central, así que cualquier repositorio se resuelve por ahí.
+     El id es `central` A PROPÓSITO: Maven guarda junto a cada artefacto el id del repositorio del que lo bajó; con otro id los
+     artefactos ya descargados dejarían de considerarse disponibles y `-o` (sin red) fallaría en las máquinas existentes. -->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+  <mirrors>
+    <mirror>
+      <id>central</id>
+      <name>Maven Central para todos los repositorios</name>
+      <url>https://repo.maven.apache.org/maven2</url>
+      <mirrorOf>*</mirrorOf>
+    </mirror>
+  </mirrors>
+</settings>

@@ -1,0 +1,29 @@
+# Etapa 23, H6: un digest fijado congela también los parches. Dependabot abre un pull request cuando sale una etiqueta o una
+# dependencia nueva, y el pipeline (etapa 24) prueba ese PR como cualquier otro. Gratuito en GitHub.
+# Los FROM del Dockerfile son literales (no ARG) precisamente para que Dependabot los vea.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    # Se actualiza la rama 21 LTS de Temurin y Alpine; un salto de Java es una decisión, no un parche.
+    ignore:
+      - dependency-name: eclipse-temurin
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # Spring Boot gestiona la mayoría de las versiones: se agrupan para que un parche no abra veinte PR.
+    groups:
+      spring-boot:
+        patterns: ["org.springframework.boot*", "org.springframework*"]
+      overrides-de-seguridad:
+        patterns: ["org.apache.tomcat*", "com.fasterxml.jackson*", "io.netty*", "org.postgresql*", "com.rabbitmq*", "org.apache.httpcomponents*"]
+  # Las acciones de terceros van fijadas por SHA de commit; Dependabot propone el SHA nuevo (y la versión en el comentario).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

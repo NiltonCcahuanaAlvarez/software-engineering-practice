@@ -1,0 +1,70 @@
+<!doctype html>
+<!--
+  Comprobación manual de docs/28-diagramas-c4.md (etapa 29, H1, H8). No está en el CI: necesita un navegador y Mermaid desde un CDN público.
+
+  Uso, desde la raíz del repositorio:
+      python -m http.server 8765 --bind 127.0.0.1
+  y abrir  http://127.0.0.1:8765/scripts/docs/c4-render-check.html
+
+  Qué comprueba, por cada bloque ```mermaid del documento:
+    1. que mermaid.parse y mermaid.render no fallen;
+    2. que la etiqueta de CADA Rel(...) aparezca en el SVG (Mermaid descarta sin avisar una Rel que repite origen y destino);
+    3. (aviso, no fallo) que ninguna etiqueta de relación toque una caja.
+  El veredicto queda en el título de la página ("OK" o "FALLA") y en window.__c4.
+-->
+<meta charset="utf-8">
+<title>c4-render-check</title>
+<body style="font-family:sans-serif;margin:1rem;background:#fff;color:#000">
+<h2>Comprobación de los diagramas C4</h2>
+<pre id="out">Cargando Mermaid…</pre>
+<div id="g"></div>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.12.0/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
+const out = document.getElementById("out");
+const lines = [];
+let failed = false;
+try {
+  const md = await (await fetch("../../docs/28-diagramas-c4.md")).text();
+  const blocks = [...md.matchAll(/```mermaid\n([\s\S]*?)```/g)].map(m => m[1]);
+  lines.push("bloques mermaid: " + blocks.length + " (se esperan 2)");
+  if (blocks.length !== 2) failed = true;
+  for (let i = 0; i < blocks.length; i++) {
+    const src = blocks[i];
+    const kind = src.split("\n")[0].trim();
+    try {
+      await mermaid.parse(src);
+      const holder = document.createElement("div");
+      document.getElementById("g").appendChild(holder);
+      const { svg } = await mermaid.render("g" + i, src);
+      holder.innerHTML = svg;
+      const svgEl = holder.querySelector("svg");
+      const texts = [...svgEl.querySelectorAll("text")].map(t => t.textContent.trim());
+      const rels = [...src.matchAll(/^\s*Rel\((\w+),\s*(\w+),\s*"([^"]*)"/gm)].map(m => ({ from: m[1], to: m[2], label: m[3] }));
+      const missing = rels.filter(r => !texts.includes(r.label));
+      lines.push(kind + ": renderiza; Rel declaradas " + rels.length + ", etiquetas dibujadas " + (rels.length - missing.length));
+      for (const r of missing) { lines.push("  FALTA la etiqueta de " + r.from + " -> " + r.to + ": «" + r.label + "»"); failed = true; }
+      // aviso: etiquetas de relación que tocan una caja
+      const boxes = [...svgEl.querySelectorAll("rect")].map(r => r.getBBox()).filter(b => b.width > 60 && b.height > 40);
+      const inside = (t, b) => t.x >= b.x - 1 && t.y >= b.y - 1 && t.x + t.width <= b.x + b.width + 1 && t.y + t.height <= b.y + b.height + 1;
+      const hit = (a, b) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+      for (const t of svgEl.querySelectorAll("text")) {
+        const txt = t.textContent.trim();
+        if (!rels.some(r => r.label === txt)) continue;
+        const bb = t.getBBox();
+        if (!boxes.some(b => inside(bb, b)) && boxes.some(b => hit(bb, b))) lines.push("  aviso: la etiqueta «" + txt + "» toca una caja");
+      }
+    } catch (e) {
+      failed = true;
+      lines.push(kind + ": NO renderiza: " + (e.message || e));
+    }
+  }
+} catch (e) {
+  failed = true;
+  lines.push("No se pudo leer docs/28-diagramas-c4.md: " + (e.message || e));
+}
+lines.push(failed ? "RESULTADO: FALLA" : "RESULTADO: OK");
+out.textContent = lines.join(String.fromCharCode(10));
+document.title = failed ? "FALLA" : "OK";
+window.__c4 = { failed, lines };
+</script>

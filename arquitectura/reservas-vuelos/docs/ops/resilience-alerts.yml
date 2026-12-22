@@ -1,0 +1,97 @@
+# Reglas de alerta de Prometheus para la resiliencia (etapa 17, hallazgo H6).
+# Uso local y sin coste: cargar este archivo en un Prometheus (`rule_files:`) que haga scrape de /actuator/prometheus.
+# Desde la etapa 19 se recolecta del puerto de gestión (management.server.port, 9090), que no exige token: el límite es la red
+# (ManagementSecurityConfiguration). En el puerto de la API /actuator/** sigue exigiendo el scope `operations:read`.
+# Los nombres siguen la convención de Prometheus: los puntos pasan a guiones bajos y los contadores terminan en _total.
+groups:
+  - name: reservations-resilience
+    rules:
+      # Un circuito abierto es un incidente: la dependencia no está sirviendo y el sistema degrada.
+      - alert: CircuitoAbierto
+        expr: reservations_circuit_state == 2
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "Circuito de {{ $labels.dependency }} abierto desde hace más de 2 min"
+          detail: "Hace cuánto: time() - reservations_circuit_last_transition_epoch{dependency=\"{{ $labels.dependency }}\"}"
+
+      # Un circuito que se abre y se cierra sin parar indica una dependencia inestable (no se ve con el estado instantáneo).
+      - alert: CircuitoOscilando
+        expr: increase(reservations_circuit_transitions_total{to="OPEN"}[30m]) >= 3
+        labels: {severity: ticket}
+        annotations:
+          summary: "El circuito de {{ $labels.dependency }} se abrió 3 veces o más en 30 min"
+
+      # Se está sirviendo dato viejo del catálogo: la validación funciona pero la dependencia no.
+      - alert: CatalogoSirviendoDatoViejo
+        expr: |
+          (increase(reservations_catalog_fallback_total[10m]) > 0)
+          or (reservations_catalog_fallback_total > 0 unless reservations_catalog_fallback_total offset 10m)
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "El catálogo de ciudades lleva 10 min respondiendo con dato viejo (motivo: {{ $labels.reason }})"
+
+      # Credencial vencida, ruta o contrato incorrectos: permanente, no se arregla reintentando.
+      - alert: CatalogoRechazaLaIntegracion
+        expr: |
+          (increase(reservations_catalog_client_error_total[5m]) > 0)
+          or (reservations_catalog_client_error_total > 0 unless reservations_catalog_client_error_total offset 5m)
+        labels: {severity: page}
+        annotations:
+          summary: "El catálogo devuelve {{ $labels.status }} de forma permanente: revisar credencial, ruta y contrato"
+
+      # Reintentos que se agotan: señal temprana de una dependencia enferma, antes de que abra el circuito.
+      - alert: ReintentosAgotados
+        expr: increase(reservations_retry_exhausted_total[5m]) > 5
+        labels: {severity: ticket}
+        annotations:
+          summary: "Más de 5 llamadas a {{ $labels.dependency }} agotaron sus reintentos en 5 min"
+
+      # PostgreSQL no disponible o saturado en lecturas (503), distinguible del defecto (500).
+      - alert: BaseDeDatosNoDisponible
+        expr: |
+          (increase(reservations_persistence_unavailable_total[5m]) > 0)
+          or (reservations_persistence_unavailable_total > 0 unless reservations_persistence_unavailable_total offset 5m)
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "Lecturas fallando por disponibilidad de la base de datos ({{ $labels.operation }}, {{ $labels.category }})"
+
+      - alert: PlazoDePeticionAgotado
+        expr: increase(reservations_deadline_exceeded_total[5m]) > 5
+        labels: {severity: ticket}
+        annotations:
+          summary: "Más de 5 peticiones agotaron su plazo en 5 min: hay una dependencia lenta"
+
+      # Mensajería: el evento pendiente más antiguo y la cola de mensajes muertos.
+      - alert: OutboxAtrasado
+        expr: reservations_messaging_oldest_seconds > 300
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "Hay eventos sin publicar desde hace más de 5 min (broker caído o circuito abierto)"
+      - alert: MensajesMuertos
+        expr: reservations_messaging_dlq_size > 0
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "La DLQ tiene mensajes: requieren revisión y recuperación explícita"
+
+      # Antes de esta etapa estos fallos se descartaban sin dejar rastro.
+      - alert: ConsumidorFallando
+        expr: |
+          (increase(reservations_messaging_consumer_failures_total[10m]) > 0)
+          or (reservations_messaging_consumer_failures_total > 0 unless reservations_messaging_consumer_failures_total offset 10m)
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "El consumidor de notificaciones lleva 10 min fallando ({{ $labels.category }})"
+      - alert: CicloDeMensajeriaFallando
+        expr: |
+          (increase(reservations_messaging_tick_failures_total[10m]) > 0)
+          or (reservations_messaging_tick_failures_total > 0 unless reservations_messaging_tick_failures_total offset 10m)
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Falla la etapa {{ $labels.stage }} del ciclo de mensajería ({{ $labels.category }})"

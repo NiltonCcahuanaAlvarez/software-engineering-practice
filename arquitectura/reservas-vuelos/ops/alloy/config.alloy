@@ -1,0 +1,27 @@
+// Alloy local (perfil `observability-logs`): lee los logs JSON (ECS) que la aplicación escribe en ./logs y los envía a Loki.
+// El nivel se promueve a etiqueta (valores acotados); correlationId y el resto de campos quedan en el cuerpo JSON y se consultan
+// con `| json`: nunca como etiqueta (cardinalidad no acotada).
+local.file_match "reservations" {
+  path_targets = [{"__path__" = "/logs/*.json", "service_name" = "flight-reservations"}]
+}
+
+loki.source.file "reservations" {
+  targets    = local.file_match.reservations.targets
+  forward_to = [loki.process.reservations.receiver]
+}
+
+loki.process "reservations" {
+  stage.json {
+    expressions = { level = "log.level" }
+  }
+  stage.labels {
+    values = { level = "" }
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

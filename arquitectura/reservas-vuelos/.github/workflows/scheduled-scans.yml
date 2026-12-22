@@ -1,0 +1,212 @@
+# ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+# Escaneos programados (etapa 24, docs/24-pipeline-ci.md §7). Hay DOS motivos distintos para que algo corra por `schedule`:
+#
+#   1. Enterarse de las CVE que se publican cuando nadie empuja código. Un repositorio sin commits dos semanas no se entera de nada
+#      en dos semanas si sólo escanea en `push`. → `dependencies` (OSV, diario, ≈1 min).
+#   2. Sacar del camino crítico algo que tarda demasiado para un pull request. → `image` (Trivy sobre la IMAGEN publicada, semanal).
+#      Trivy mantiene una base local de vulnerabilidades (medido: ≈950 MiB + una base de Java, ≈3 GB en disco, ≈9 min la descarga,
+#      que se hace entera en cada ejecución: no se cachea porque el trabajo corre una vez por semana, docs/25 H6) y ve lo que OSV no: los paquetes del sistema operativo de la imagen y los .jar embebidos dentro de otros .jar.
+#      Es el punto ciego de `dependencies`, y se cubre AQUÍ, no se declara cubierto por el escáner rápido.
+#
+# A quién le llega el resultado (un escaneo nocturno que falla en una pestaña que nadie mira no existe):
+#   · GitHub envía el correo de «workflow fallido» al usuario que modificó por última vez el `cron` de este archivo.
+#   · Además, si falla, se abre (o se comenta, sin duplicar) un ISSUE con la etiqueta `seguridad-programada` que menciona al dueño
+#     del repositorio: llega a quien vigile el repositorio y queda visible en la lista de issues. Cuando el escaneo vuelve a pasar,
+#     el issue se cierra solo con un comentario.
+#   · Límite de GitHub: en repositorios públicos los workflows programados se DESACTIVAN tras 60 días sin actividad en el repositorio.
+#     Dependabot (semanal) y cualquier commit lo reactivan; no se resuelve desde este archivo.
+# ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+name: Escaneos programados
+
+on:
+  schedule:
+    - cron: "17 6 * * *"      # todos los días 06:17 UTC: dependencias (minuto raro a propósito: los :00 y :30 se saturan)
+    - cron: "47 6 * * 1"      # los lunes 06:47 UTC: además la imagen publicada
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  JAVA_VERSION: "21"
+  MAVEN_ARGS: "-B -ntp"
+
+jobs:
+  dependencies:
+    name: Dependencias (OSV)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: JDK 21
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - name: Caché del repositorio Maven (una POR TRABAJO)
+        # Clave por trabajo (github.job): cada trabajo tiene una huella distinta (dependencies ≈132 MiB, static-analysis ≈178 MiB,
+        # test más: surefire, failsafe, proveedores...). Con una clave compartida GUARDABA el primero en terminar y el resto
+        # restauraba una caché incompleta y volvía a descargar lo que faltaba en cada corrida (docs/25 H7). restore-keys parte de la
+        # caché anterior del mismo trabajo cuando cambia un pom.xml. Ruta distinta de ~/.m2/wrapper: no se desalojan.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ github.job }}-
+      - name: Caché del Maven del wrapper
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      - name: SBOM + OSV-Scanner + umbral (el mismo script que el CI de cada PR)
+        # `bash` explícito: un archivo nuevo subido desde Windows puede quedar sin bit de ejecución
+        run: bash scripts/ci/dependency-scan.sh
+      - name: Informe
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vulnerabilidades-osv
+          path: |
+            target/bom.json
+            target/osv.json
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Avisar (abrir o comentar el issue)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT: ${{ github.sha }}
+          TITLE: "Escaneo programado falló: dependencias (OSV)"
+        run: |
+          body="El escaneo programado detectó un problema.
+
+          - Corrida: ${RUN_URL}
+          - Commit analizado: ${COMMIT}
+
+          @${OWNER}: el detalle (paquete, versión, CVSS y enlace) está en el resumen de la corrida. Para reproducirlo en local, ver
+          docs/24-pipeline-ci.md §9. Este issue se cierra solo cuando el escaneo vuelve a pasar."
+          gh label create seguridad-programada --color B60205 --description "Fallo de un escaneo programado" 2>/dev/null || true
+          existing=$(gh issue list --state open --label seguridad-programada --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$TITLE" --label seguridad-programada --body "$body"
+          fi
+      - name: Cerrar el issue si el escaneo volvió a pasar
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: "Escaneo programado falló: dependencias (OSV)"
+        run: |
+          existing=$(gh issue list --state open --label seguridad-programada --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue close "$existing" --comment "El escaneo volvió a pasar: ${RUN_URL}"
+          fi
+
+  image:
+    name: Imagen publicada (Trivy)
+    # Sólo el lunes (segunda programación) o a mano. La primera programación (diaria) no la ejecuta.
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '47 6 * * 1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read      # el .trivyignore está en el repositorio
+      packages: read      # bajar la imagen de GHCR aunque el paquete sea privado
+      issues: write
+    steps:
+      - name: Código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # H6 (docs/25): NO se cachea la base de datos de Trivy. Este trabajo corre UNA vez por semana y la clave de la caché era la semana: cada
+      # ejecución estrenaba una clave nueva y nunca acertaba, y escribía cada lunes una entrada de cientos de MB que, con las de Maven y
+      # buildx, presionaba el cupo de caché del repositorio. Una caché sólo sirve si dos corridas comparten clave. La base se baja siempre
+      # fresca (≈ 9 min medidos): es un trabajo programado fuera del camino crítico, y una base fresca es justo lo que un escáner necesita.
+      - name: Iniciar sesión en GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Bajar la última imagen de main
+        id: pull
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          image="ghcr.io/${REPO,,}:main"
+          if docker pull "$image" 2>pull.err; then
+            echo "image=$image" >> "$GITHUB_OUTPUT"
+          elif grep -qiE "not found|manifest unknown|name unknown" pull.err; then
+            echo "::warning title=Sin imagen que escanear::todavía no hay ${image}; se publica con el primer push a main."
+            echo "image=" >> "$GITHUB_OUTPUT"
+          else
+            cat pull.err; exit 1
+          fi
+      - name: Trivy (HIGH y CRITICAL; excepciones fechadas en .trivyignore)
+        if: steps.pull.outputs.image != ''
+        env:
+          IMAGE: ${{ steps.pull.outputs.image }}
+          # Versión exacta y digest: el escáner no cambia de comportamiento sin un cambio visible aquí.
+          TRIVY_IMAGE: aquasec/trivy:0.58.1@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy" scan
+          docker save "$IMAGE" -o scan/image.tar
+          set +e
+          docker run --rm -v "$PWD/scan:/scan:ro" -v "$RUNNER_TEMP/trivy:/root/.cache" -v "$PWD/.trivyignore:/.trivyignore:ro" "$TRIVY_IMAGE" \
+            image --input /scan/image.tar --severity HIGH,CRITICAL --scanners vuln --ignorefile /.trivyignore --exit-code 1 --timeout 15m \
+            2>&1 | tee scan/trivy.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "## Trivy sobre \`${IMAGE}\` (HIGH y CRITICAL)"
+            echo '```'
+            tail -n 80 scan/trivy.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Avisar (abrir o comentar el issue)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT: ${{ github.sha }}
+          TITLE: "Escaneo programado falló: imagen publicada (Trivy)"
+        run: |
+          body="El escaneo programado detectó un problema en la imagen publicada.
+
+          - Corrida: ${RUN_URL}
+          - Commit del repositorio: ${COMMIT}
+
+          @${OWNER}: el detalle está en el resumen de la corrida. Este issue se cierra solo cuando el escaneo vuelve a pasar."
+          gh label create seguridad-programada --color B60205 --description "Fallo de un escaneo programado" 2>/dev/null || true
+          existing=$(gh issue list --state open --label seguridad-programada --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$TITLE" --label seguridad-programada --body "$body"
+          fi
+      - name: Cerrar el issue si el escaneo volvió a pasar
+        if: success() && steps.pull.outputs.image != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: "Escaneo programado falló: imagen publicada (Trivy)"
+        run: |
+          existing=$(gh issue list --state open --label seguridad-programada --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue close "$existing" --comment "El escaneo volvió a pasar: ${RUN_URL}"
+          fi

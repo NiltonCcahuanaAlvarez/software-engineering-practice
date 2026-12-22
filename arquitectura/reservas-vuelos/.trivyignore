@@ -1,0 +1,11 @@
+# Excepciones del escaneo de la imagen (docs/23 §1, H2). Formato de Trivy: «ID exp:AAAA-MM-DD». Cada línea lleva su motivo y su
+# fecha de caducidad: una excepción sin caducidad es una vulnerabilidad olvidada. NO es un cierre: es una deuda registrada.
+#
+# spring-webmvc 6.2.19: el escáner sólo ofrece como corrección 7.0.9 (Spring Framework 7 / Spring Boot 4, un cambio mayor). En
+# Maven Central 6.2.19 es la ÚLTIMA versión de la rama 6.2 (consultado el 2026-11-09) y Spring Boot 3.5.16 es la última 3.5.x:
+# no existe hoy una versión corregida a la que subir sin migrar de rama. No se evaluó si la aplicación es alcanzable por estos
+# dos CVE. Revisar cuando salga 6.2.20 o al planificar la migración a Spring Boot 4.
+# Estas mismas excepciones están en osv-scanner.toml (gate de dependencias) con el alias `# trivy: CVE-…`: ExceptionsInSyncTest comprueba en
+# cada `./mvnw test` que los dos archivos coinciden en identificadores y fechas (docs/25 H12).
+CVE-2026-47884 exp:2026-12-31
+CVE-2026-47890 exp:2026-12-31

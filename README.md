@@ -15,4 +15,4 @@ Repositorio personal de ejercicios y prácticas de ingeniería de software, orga
 | Fundamentos | [Algoritmos](fundamentos/algoritmos) | En curso |
 | Web | Por definir | Pendiente |
 | C++ | Por definir | Pendiente |
-| Arquitectura | Por definir | Pendiente |
+| Arquitectura | [API de reservas de vuelos con Java](arquitectura/reservas-vuelos) | En curso |

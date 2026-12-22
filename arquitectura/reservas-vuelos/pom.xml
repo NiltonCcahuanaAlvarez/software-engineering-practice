@@ -1,0 +1,296 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.5.16</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.example</groupId>
+    <artifactId>flight-reservations</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+
+    <name>Flight Reservations</name>
+    <description>Esqueleto hexagonal de reservas de vuelos</description>
+
+    <properties>
+        <java.version>21</java.version>
+        <resilience4j.version>2.3.0</resilience4j.version>
+
+        <!-- Etapa 23 (H7): jar determinista. Con una fecha fija el empaquetado deja de escribir la hora del build en cada entrada
+             y dos builds del mismo commit producen el mismo jar (el mismo hash). Cambiarla sólo a propósito. -->
+        <project.build.outputTimestamp>2026-01-01T00:00:00Z</project.build.outputTimestamp>
+
+        <!-- Etapa 23 (H2): versiones de dependencias transitivas con vulnerabilidades HIGH/CRITICAL corregidas aguas arriba.
+             Spring Boot 3.5.16 gestiona versiones más viejas; estas propiedades son el mecanismo documentado de Spring Boot para
+             sustituirlas. Cada una sale del informe de Trivy de docs/23 §1 y se vuelve a escanear tras el cambio. Revisar al subir
+             Spring Boot: cuando el BOM alcance estas versiones, la propiedad correspondiente se borra. -->
+        <tomcat.version>10.1.61</tomcat.version>                       <!-- 10.1.55: 5 críticas + 1 alta -->
+        <jackson-bom.version>2.21.8</jackson-bom.version>             <!-- 2.21.4: 5 altas -->
+        <netty.version>4.1.140.Final</netty.version>                   <!-- 4.1.135: 1 crítica + 1 alta -->
+        <httpcore5.version>5.4.4</httpcore5.version>                   <!-- 5.3.6: 2 altas (sin corrección en la rama 5.3) -->
+        <httpclient5.version>5.6.5</httpclient5.version>               <!-- acompaña a httpcore5 5.4 -->
+        <postgresql.version>42.7.14</postgresql.version>               <!-- 42.7.11: 1 alta -->
+        <rabbit-amqp-client.version>5.37.1</rabbit-amqp-client.version> <!-- 5.25.0: 4 altas -->
+
+        <!-- Etapa 24: SonarCloud (INFORME, no gate de pull request: necesita un secreto que un fork no recibe). El análisis lo lanza sólo el
+             workflow de `main` con `sonar:sonar`. La organización y la clave del proyecto se pasan en la línea de comandos desde el
+             contexto de GitHub. La cobertura que publica es la del informe XML de JaCoCo (unitarios + integración). -->
+        <sonar.host.url>https://sonarcloud.io</sonar.host.url>
+        <sonar.coverage.jacoco.xmlReportPaths>target/site/jacoco/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
+        <sonar.coverage.exclusions>**/ReservationsApplication.java</sonar.coverage.exclusions>
+        <sonar.qualitygate.wait>true</sonar.qualitygate.wait>
+    </properties>
+
+    <dependencies>
+        <!-- Resiliencia (etapa 16): sólo los módulos núcleo, sin starter ni anotaciones; se cablea de forma explícita en infrastructure. -->
+        <dependency><groupId>io.github.resilience4j</groupId><artifactId>resilience4j-circuitbreaker</artifactId><version>${resilience4j.version}</version></dependency>
+        <dependency><groupId>io.github.resilience4j</groupId><artifactId>resilience4j-retry</artifactId><version>${resilience4j.version}</version></dependency>
+        <dependency><groupId>com.rabbitmq</groupId><artifactId>amqp-client</artifactId></dependency>
+        <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-security</artifactId></dependency>
+        <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-oauth2-resource-server</artifactId></dependency>
+        <dependency><groupId>org.springframework.security</groupId><artifactId>spring-security-test</artifactId><scope>test</scope></dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.httpcomponents.client5</groupId>
+            <artifactId>httpclient5</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+            <version>2.8.17</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.tngtech.archunit</groupId>
+            <artifactId>archunit-junit5</artifactId>
+            <version>1.4.1</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- Base de Spring Boot -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter</artifactId>
+        </dependency>
+
+        <!-- API REST + Tomcat embebido -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+
+        <!-- Spring Boot Actuator -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
+        <!-- Métricas consultables sin entrar al servidor (auditoría H6): /actuator/prometheus, protegido por operations:read. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+
+        <!-- Testing -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Etapa 21: NoSecretsInTestOutputListener (LauncherSessionListener) escanea la salida de toda la suite en busca de secretos.
+             La versión la fija el BOM de JUnit que importa Spring Boot. -->
+        <dependency>
+            <groupId>org.junit.platform</groupId>
+            <artifactId>junit-platform-launcher</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+    </dependencies>
+
+    <build>
+        <resources>
+            <resource><directory>src/main/resources</directory></resource>
+            <resource>
+                <directory>docs/api</directory>
+                <targetPath>contracts</targetPath>
+                <includes><include>openapi.yaml</include></includes>
+            </resource>
+        </resources>
+        <plugins>
+
+            <!-- Plugin de Spring Boot -->
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+
+            <!-- Etapa 24: análisis estático. Gate = `./mvnw -B compile spotbugs:check` (mismo comando en local y en el CI). El umbral y las
+                 exclusiones viven AQUÍ y en config/spotbugs-exclude.xml, no en el workflow. Sin <executions>: no corre con cada `verify`. -->
+            <plugin>
+                <groupId>com.github.spotbugs</groupId>
+                <artifactId>spotbugs-maven-plugin</artifactId>
+                <version>4.10.5.0</version>
+                <configuration>
+                    <effort>Max</effort>
+                    <threshold>Medium</threshold>
+                    <failOnError>true</failOnError>
+                    <excludeFilterFile>config/spotbugs-exclude.xml</excludeFilterFile>
+                </configuration>
+            </plugin>
+
+            <!-- Etapa 24: publicación del análisis en SonarCloud (capa gratuita para repositorios públicos). Sin <executions>: sólo corre
+                 cuando el workflow de `main` invoca `sonar:sonar` con SONAR_TOKEN. -->
+            <plugin>
+                <groupId>org.sonarsource.scanner.maven</groupId>
+                <artifactId>sonar-maven-plugin</artifactId>
+                <version>5.8.0.7211</version>
+            </plugin>
+
+            <!-- Etapa 24: lista de dependencias RESUELTAS (transitivas incluidas, con las versiones que fijan las propiedades de arriba)
+                 en CycloneDX. Es la entrada del escáner de vulnerabilidades (scripts/ci/dependency-scan.sh). -->
+            <plugin>
+                <groupId>org.cyclonedx</groupId>
+                <artifactId>cyclonedx-maven-plugin</artifactId>
+                <version>2.9.3</version>
+                <configuration>
+                    <outputFormat>json</outputFormat>
+                    <outputName>bom</outputName>
+                </configuration>
+            </plugin>
+
+            <!-- Cobertura de pruebas -->
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>0.8.13</version>
+
+                <executions>
+
+                    <execution>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+
+                    <execution>
+                        <id>report</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+
+                </executions>
+            </plugin>
+
+        </plugins>
+    </build>
+
+    <profiles>
+        <!-- Etapa 23 (H9): artefacto de la imagen. El perfil `local` (documentación pública, log a archivo) es sólo de desarrollo
+             y no debe viajar dentro de lo que se publica: activarlo por error en producción sería una variable de entorno.
+             El Dockerfile construye con -Pimage; `spring-boot:run` y los tests no lo usan y siguen viendo el archivo. -->
+        <profile>
+            <id>image</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-jar-plugin</artifactId>
+                        <configuration>
+                            <excludes>
+                                <exclude>application-local.properties</exclude>
+                            </excludes>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <profile>
+            <id>integration</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-failsafe-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <goals><goal>integration-test</goal><goal>verify</goal></goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+
+                    <!-- Etapa 24: GATE DE COBERTURA. Sólo existe con -Pintegration porque sólo allí corren los *IT, y la cobertura que importa es la de
+                         unitarios + integración sobre el MISMO target/jacoco.exec (prepare-agent instrumenta a ambos con `argLine`). Medido el
+                         2026-11-09: sólo unitarios = 82,1 % de líneas y 73,5 % de ramas; unitarios + integración = 96,1 % y 82,5 %. Los umbrales dejan
+                         ~4 puntos de margen bajo lo medido: una caída mayor es código nuevo sin probar. Se suben (nunca se bajan) cuando la medición suba.
+                         Se juzga todo el código de src/main salvo la clase de arranque, que no tiene lógica. -->
+                    <plugin>
+                        <groupId>org.jacoco</groupId>
+                        <artifactId>jacoco-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>coverage-gate</id>
+                                <phase>verify</phase>
+                                <goals><goal>check</goal></goals>
+                                <configuration>
+                                    <excludes>
+                                        <exclude>com/example/reservations/ReservationsApplication.class</exclude>
+                                    </excludes>
+                                    <rules>
+                                        <rule>
+                                            <element>BUNDLE</element>
+                                            <limits>
+                                                <limit><counter>LINE</counter><value>COVEREDRATIO</value><minimum>0.92</minimum></limit>
+                                                <limit><counter>BRANCH</counter><value>COVEREDRATIO</value><minimum>0.78</minimum></limit>
+                                            </limits>
+                                        </rule>
+                                    </rules>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
+
+</project>
