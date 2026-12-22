@@ -12,7 +12,7 @@ Repositorio personal de ejercicios y prácticas de ingeniería de software, orga
 | Linux | Por definir | Pendiente |
 | Git | Por definir | Pendiente |
 | Python | Por definir | Pendiente |
-| Fundamentos | Por definir | Pendiente |
+| Fundamentos | [Algoritmos](fundamentos/algoritmos) | En curso |
 | Web | Por definir | Pendiente |
 | C++ | Por definir | Pendiente |
 | Arquitectura | Por definir | Pendiente |
